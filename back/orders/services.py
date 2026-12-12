@@ -11,7 +11,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from catalog.models import Product
@@ -31,6 +32,9 @@ logger = logging.getLogger(__name__)
 CENT = Decimal("0.01")
 MAX_CART_LINES = 50
 MAX_PENDING_ORDERS_PER_USER = 5
+# Caps stock an account can hold in unpaid orders (inventory hoarding).
+MAX_PENDING_UNITS_PER_USER = 20
+MAX_PRODUCT_ID_DIGITS = 19
 
 # Simulated gateway (AGENTS.md, F06): only this test card is approved.
 TEST_CARD_NUMBER = "4242424242424242"
@@ -51,7 +55,13 @@ def _parse_product_id(raw_id):
         raise _invalid_cart()
     if isinstance(raw_id, int):
         product_id = raw_id
-    elif isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdigit() and str(int(raw_id)) == raw_id:
+    elif (
+        isinstance(raw_id, str)
+        and 0 < len(raw_id) <= MAX_PRODUCT_ID_DIGITS
+        and raw_id.isascii()
+        and raw_id.isdigit()
+        and str(int(raw_id)) == raw_id
+    ):
         product_id = int(raw_id)
     else:
         raise _invalid_cart()
@@ -175,10 +185,16 @@ def create_order_from_cart(user, cart, coupon_code=None):
                 "Add a shipping address to your profile before checking out.",
                 code="missing_shipping_address",
             )
-        pending = Order.objects.filter(user=buyer, status=Order.Status.PENDING).count()
-        if pending >= MAX_PENDING_ORDERS_PER_USER:
+        pending = Order.objects.filter(user=buyer, status=Order.Status.PENDING)
+        pending_units = OrderItem.objects.filter(order__in=pending).aggregate(
+            units=Coalesce(Sum("quantity"), 0)
+        )["units"]
+        if (
+            pending.count() >= MAX_PENDING_ORDERS_PER_USER
+            or pending_units + sum(normalized.values()) > MAX_PENDING_UNITS_PER_USER
+        ):
             raise ValidationError(
-                "You have too many unpaid orders. Pay or wait before creating another.",
+                "You have too many unpaid items. Pay your pending orders before creating another.",
                 code="too_many_pending_orders",
             )
 
@@ -234,13 +250,14 @@ def _card_is_approved(card_number):
     return hmac.compare_digest(digits.encode("utf-8"), TEST_CARD_NUMBER.encode("utf-8"))
 
 
-def confirm_payment(order_id, card_number, *, user=None):
+def confirm_payment(order_id, card_number, *, user):
     """Mark a pending order as paid when the simulated gateway approves the card.
 
     The amount always comes from the stored order. Paying twice returns the order
     unchanged (same reference, no stock effect). A declined card raises
-    ValidationError and leaves the order pending. When ``user`` is given, an order
-    owned by someone else raises Order.DoesNotExist, exactly like a missing one.
+    ValidationError and leaves the order pending. ``user`` is mandatory: an order
+    owned by someone else, or by an inactive account, raises Order.DoesNotExist,
+    exactly like a missing one.
     """
     try:
         order_uuid = order_id if isinstance(order_id, uuid.UUID) else uuid.UUID(str(order_id))
@@ -248,10 +265,11 @@ def confirm_payment(order_id, card_number, *, user=None):
         raise Order.DoesNotExist("Order not found.")
 
     with transaction.atomic():
-        queryset = Order.objects.select_for_update().filter(pk=order_uuid)
-        if user is not None:
-            queryset = queryset.filter(user_id=getattr(user, "pk", None))
-        order = queryset.first()
+        order = (
+            Order.objects.select_for_update()
+            .filter(pk=order_uuid, user_id=getattr(user, "pk", None), user__is_active=True)
+            .first()
+        )
         if order is None:
             raise Order.DoesNotExist("Order not found.")
         if order.status == Order.Status.PAID:

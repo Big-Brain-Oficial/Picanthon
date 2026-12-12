@@ -16,6 +16,7 @@ from catalog.test_services import image_bytes
 from orders.models import Coupon, Order, OrderItem
 from orders.services import (
     MAX_PENDING_ORDERS_PER_USER,
+    MAX_PENDING_UNITS_PER_USER,
     confirm_payment,
     create_order_from_cart,
     quote_cart,
@@ -23,6 +24,7 @@ from orders.services import (
 
 MEDIA_ROOT = tempfile.mkdtemp(prefix="picanton-test-media-")
 User = get_user_model()
+TEST_CARD = "4242 4242 4242 4242"
 
 
 def make_product(name="Mate", price="100.00", stock=5):
@@ -92,7 +94,7 @@ class QuoteCartTests(TestCase):
         bad_carts = [
             {pk: 0}, {pk: -1}, {pk: 11}, {pk: 10**9}, {pk: "2"}, {pk: 1.5}, {pk: True}, {pk: None},
             {"abc": 1}, {"-1": 1}, {"0": 1}, {"07": 1}, {" 7": 1}, {"1e3": 1}, {"999999": 1},
-            ["not", "a", "dict"], {str(i): 1 for i in range(1, 60)},
+            ["not", "a", "dict"], {str(i): 1 for i in range(1, 60)}, {"9" * 5000: 1}, {"9" * 20: 1},
         ]
         for cart in bad_carts:
             with self.subTest(cart=str(cart)[:40]), self.assertRaises(ValidationError):
@@ -189,6 +191,22 @@ class CreateOrderTests(TestCase):
         self.assertEqual(ctx.exception.code, "too_many_pending_orders")
         self.assertEqual(snapshot(), before)
 
+    def test_pending_units_per_user_are_capped(self):
+        Product.objects.filter(pk=self.mate.pk).update(stock=100)
+        create_order_from_cart(self.buyer, {str(self.mate.pk): 10})
+        create_order_from_cart(self.buyer, {str(self.mate.pk): 10})
+        self.assertEqual(MAX_PENDING_UNITS_PER_USER, 20)
+        before = snapshot()
+        with self.assertRaises(ValidationError) as ctx:
+            create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        self.assertEqual(ctx.exception.code, "too_many_pending_orders")
+        self.assertEqual(snapshot(), before)
+        # Paying frees the allowance; another buyer is never affected.
+        order = Order.objects.filter(user=self.buyer).first()
+        confirm_payment(order.pk, TEST_CARD, user=self.buyer)
+        create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        create_order_from_cart(make_buyer("other@example.com"), {str(self.mate.pk): 10})
+
     def test_database_rejects_inconsistent_orders(self):
         order = create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
         bad_updates = [
@@ -206,9 +224,6 @@ class CreateOrderTests(TestCase):
                 OrderItem.objects.filter(order=order).update(quantity=qty)
 
 
-TEST_CARD = "4242 4242 4242 4242"
-
-
 @override_settings(MEDIA_ROOT=MEDIA_ROOT)
 class ConfirmPaymentTests(TestCase):
     def setUp(self):
@@ -222,7 +237,7 @@ class ConfirmPaymentTests(TestCase):
         return (self.order.status, self.order.payment_reference, self.order.paid_at, self.product.stock)
 
     def test_test_card_pays_order_with_server_reference(self):
-        paid = confirm_payment(self.order.pk, TEST_CARD)
+        paid = confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
         self.assertEqual(paid.status, Order.Status.PAID)
         self.assertRegex(paid.payment_reference, r"^SIM-[0-9a-f]{32}$")
         self.assertIsNotNone(paid.paid_at)
@@ -231,7 +246,7 @@ class ConfirmPaymentTests(TestCase):
         self.assertEqual(self.product.stock, 3)  # reserved at checkout, not again
 
     def test_card_without_spaces_and_string_order_id_accepted(self):
-        paid = confirm_payment(str(self.order.pk), "4242424242424242")
+        paid = confirm_payment(str(self.order.pk), "4242424242424242", user=self.buyer)
         self.assertEqual(paid.status, Order.Status.PAID)
 
     def test_declined_cards_leave_order_pending(self):
@@ -242,15 +257,15 @@ class ConfirmPaymentTests(TestCase):
         ]
         for card in declined:
             with self.subTest(card=str(card)[:20]), self.assertRaises(ValidationError) as ctx:
-                confirm_payment(self.order.pk, card)
+                confirm_payment(self.order.pk, card, user=self.buyer)
             self.assertEqual(ctx.exception.code, "payment_declined")
         self.assertEqual(self.order_state(), before)
 
     def test_repeated_confirmation_is_idempotent(self):
-        first = confirm_payment(self.order.pk, TEST_CARD)
+        first = confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
         state = self.order_state()
-        second = confirm_payment(self.order.pk, TEST_CARD)
-        third = confirm_payment(self.order.pk, "0000")  # already paid: same answer, no change
+        second = confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
+        third = confirm_payment(self.order.pk, "0000", user=self.buyer)  # already paid: same answer, no change
         self.assertEqual(second.payment_reference, first.payment_reference)
         self.assertEqual(third.payment_reference, first.payment_reference)
         self.assertEqual(self.order_state(), state)
@@ -260,14 +275,27 @@ class ConfirmPaymentTests(TestCase):
         before = self.order_state()
         for order_id, user in (
             (self.order.pk, intruder),
-            (uuid.uuid4(), None),
-            ("not-a-uuid", None),
-            (None, None),
-            ("1 OR 1=1", None),
+            (self.order.pk, AnonymousUser()),
+            (self.order.pk, None),
+            (uuid.uuid4(), self.buyer),
+            ("not-a-uuid", self.buyer),
+            (None, self.buyer),
+            ("1 OR 1=1", self.buyer),
         ):
-            with self.subTest(order_id=order_id), self.assertRaises(Order.DoesNotExist):
+            with self.subTest(order_id=order_id, user=user), self.assertRaises(Order.DoesNotExist):
                 confirm_payment(order_id, TEST_CARD, user=user)
         self.assertEqual(self.order_state(), before)
+
+    def test_user_is_mandatory(self):
+        with self.assertRaises(TypeError):
+            confirm_payment(self.order.pk, TEST_CARD)
+        self.assertEqual(self.order_state()[0], Order.Status.PENDING)
+
+    def test_inactive_owner_cannot_pay(self):
+        User.objects.filter(pk=self.buyer.pk).update(is_active=False)
+        self.buyer.refresh_from_db()
+        with self.assertRaises(Order.DoesNotExist):
+            confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
 
     def test_owner_can_pay_with_user_check(self):
         paid = confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
@@ -315,14 +343,15 @@ class ConcurrentPaymentTests(TransactionTestCase):
 
     def test_parallel_confirmations_pay_once(self):
         product = make_product("Pay once", "10.00", stock=3)
-        order = create_order_from_cart(make_buyer(), {str(product.pk): 1})
+        buyer = make_buyer()
+        order = create_order_from_cart(buyer, {str(product.pk): 1})
         barrier = threading.Barrier(4)
         references = []
 
         def attempt():
             try:
                 barrier.wait()
-                references.append(confirm_payment(order.pk, TEST_CARD).payment_reference)
+                references.append(confirm_payment(order.pk, TEST_CARD, user=buyer).payment_reference)
             finally:
                 connection.close()
 
