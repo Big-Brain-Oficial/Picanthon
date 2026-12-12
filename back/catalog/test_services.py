@@ -49,7 +49,7 @@ class ProductTests(TestCase):
 
     def test_price_must_be_positive_in_database(self):
         product = make_product()
-        for bad_price in (Decimal("0"), Decimal("-1")):
+        for bad_price in (Decimal("0"), Decimal("-1"), Decimal("1000000.01")):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 Product.objects.filter(pk=product.pk).update(price=bad_price)
         product.refresh_from_db()
@@ -61,7 +61,11 @@ class ProductTests(TestCase):
             Product.objects.filter(pk=product.pk).update(stock=-1)
 
     def test_validation_rejects_bad_price_and_stock(self):
-        for field, value in (("price", Decimal("0.00")), ("stock", -1)):
+        for field, value in (
+            ("price", Decimal("0.00")),
+            ("price", Decimal("1000000.01")),
+            ("stock", -1),
+        ):
             with self.assertRaises(ValidationError):
                 make_product(**{field: value})
         self.assertEqual(Product.objects.count(), 0)
@@ -86,6 +90,10 @@ class ProductTests(TestCase):
         big = image_bytes() + b"\0" * (MAX_IMAGE_BYTES + 1)
         with self.assertRaises(ValidationError):
             make_product(image=upload("big.png", big))
+
+    def test_accepts_phone_mpo_jpeg(self):
+        make_product(name="Phone", image=upload("phone.jpg", image_bytes("MPO"), "image/jpeg"))
+        self.assertEqual(Product.objects.count(), 1)
 
     def test_accepts_jpeg_and_webp(self):
         make_product(name="A", image=upload("a.jpg", image_bytes("JPEG"), "image/jpeg"))

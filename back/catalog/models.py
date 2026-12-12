@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import FileExtensionValidator, MinValueValidator
+from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Length, Trim
 from PIL import Image, UnidentifiedImageError
@@ -12,9 +12,12 @@ from PIL import Image, UnidentifiedImageError
 PRODUCT_NAME_MAX_LENGTH = 150
 REVIEW_TEXT_MAX_LENGTH = 2000
 MIN_PRICE = Decimal("0.01")
+# Keeps any order total (50 lines x 10 units) inside Decimal(12, 2).
+MAX_PRICE = Decimal("1000000.00")
 
 ALLOWED_IMAGE_EXTENSIONS = ("jpg", "jpeg", "png", "webp")
-ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP"}
+# MPO is the multi-picture JPEG that many phone cameras produce.
+ALLOWED_IMAGE_FORMATS = {"JPEG", "MPO", "PNG", "WEBP"}
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PIXELS = 4096 * 4096
 
@@ -54,7 +57,7 @@ class Product(models.Model):
     id = models.BigAutoField(primary_key=True)
     name = models.CharField(max_length=PRODUCT_NAME_MAX_LENGTH)
     price = models.DecimalField(
-        max_digits=12, decimal_places=2, validators=[MinValueValidator(MIN_PRICE)]
+        max_digits=12, decimal_places=2, validators=[MinValueValidator(MIN_PRICE), MaxValueValidator(MAX_PRICE)]
     )
     stock = models.IntegerField(validators=[MinValueValidator(0)])
     image = models.ImageField(
@@ -69,6 +72,9 @@ class Product(models.Model):
         ordering = ["name", "id"]
         constraints = [
             models.CheckConstraint(condition=models.Q(price__gt=0), name="catalog_product_price_gt_0"),
+            models.CheckConstraint(
+                condition=models.Q(price__lte=MAX_PRICE), name="catalog_product_price_lte_max"
+            ),
             models.CheckConstraint(condition=models.Q(stock__gte=0), name="catalog_product_stock_gte_0"),
         ]
 
