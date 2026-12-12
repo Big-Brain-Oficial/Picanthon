@@ -118,12 +118,13 @@ AUTH_PASSWORD_VALIDATORS = [
     )
 ]
 
-# Intentos de login por minuto. Ver config.security.login_rate_limit.
+# Intentos de login por minuto, por superficie (clientes y admin por separado).
+# Ver config.security.login_rate_limit_for. Sin contador global por cuenta: con
+# él, cualquiera que supiera un email podía bloquear esa cuenta (FaradAI #11).
 LOGIN_RATE_LIMIT_ACCOUNT = 5
 LOGIN_RATE_LIMIT_IP = 30
-# Por cuenta sin importar la IP: frena la fuerza bruta distribuida.
-LOGIN_RATE_LIMIT_ACCOUNT_GLOBAL = 20
-LOGIN_RATE_LIMIT_ACCOUNT_WINDOW = 15 * 60
+# POST procesando contraseñas a la vez por proceso (PBKDF2, >1 s de CPU cada uno).
+AUTH_HASH_CONCURRENCY = 2
 
 # Otras acciones por POST: (intentos, ventana en segundos), por IP y por usuario.
 RATE_LIMITS = {
