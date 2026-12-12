@@ -1,16 +1,23 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 
 from catalog.forms import ReviewForm
 from catalog.models import Product
-from orders.forms import CartItemForm
+from catalog.services import publish_review
 from config.security import rate_limit
+from orders.forms import CartItemForm
 from orders.services import release_expired_orders_throttled
 
 MAX_QUERY_LENGTH = 100
 MAX_REVIEWS_SHOWN = 50
+INVALID_REVIEW = "La reseña no puede estar vacía ni superar el máximo de caracteres."
+REVIEW_ERRORS = {
+    "duplicate_review": "Ya publicaste una reseña de este producto.",
+    "invalid_review": INVALID_REVIEW,
+}
 
 
 def clean_search_query(raw):
@@ -48,12 +55,14 @@ def product_detail(request, pk):
 def add_review(request, pk):
     product = get_object_or_404(Product, pk=pk)
     form = ReviewForm(request.POST)
-    if form.is_valid():
-        review = form.save(commit=False)
-        review.product = product
-        review.user = request.user
-        review.save()
-        messages.success(request, "Reseña publicada.")
+    if not form.is_valid():
+        messages.error(request, INVALID_REVIEW)
     else:
-        messages.error(request, "La reseña no puede estar vacía ni superar el máximo de caracteres.")
+        try:
+            publish_review(request.user, product, form.cleaned_data["text"])
+        except ValidationError as error:
+            code = getattr(error, "code", None)
+            messages.error(request, REVIEW_ERRORS.get(code, "No se pudo publicar la reseña."))
+        else:
+            messages.success(request, "Reseña publicada.")
     return redirect("catalog:product_detail", pk=product.pk)

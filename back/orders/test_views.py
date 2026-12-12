@@ -1,10 +1,11 @@
 """HTTP security tests for the web layer (R2): access control, CSRF, methods, XSS."""
 import re
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Barrier
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
@@ -170,8 +171,6 @@ class AbuseLimitTests(TestCase):
     """Throttling of actions that cost nothing to an attacker (CWE-770/307)."""
 
     def setUp(self):
-        from django.core.cache import cache
-
         cache.clear()
         self.addCleanup(cache.clear)
         self.product = make_product("Mate", "100.00", stock=50)
@@ -233,8 +232,6 @@ class JudgeReportRegressionTests(TestCase):
     """Regressions for the 500 errors seen in the judges' attack logs."""
 
     def setUp(self):
-        from django.core.cache import cache
-
         cache.clear()
         self.addCleanup(cache.clear)
         self.product = make_product("Mate", "100.00", stock=5)
@@ -248,8 +245,6 @@ class JudgeReportRegressionTests(TestCase):
 
     def test_concurrent_duplicate_registration_returns_form_error_not_500(self):
         """Two sign-ups with the same email pass form validation at once; the DB rejects one."""
-        from unittest import mock
-
         from accounts.forms import RegisterForm
 
         User.objects.create_user("race@example.com", "Sup3r-secret!")
@@ -288,7 +283,10 @@ class ReservationAndReviewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(client.session["cart"], {str(self.product.pk): quantity})
 
-    def test_shared_limit_preserves_stock_cart_coupon_and_isolates_connections(self):
+    @mock.patch("orders.services.time")
+    def test_shared_limit_preserves_stock_cart_coupon_and_isolates_connections(self, clock):
+        # Keep all requests in one quota window even at the boundary.
+        clock.time.return_value = 1800000000
         Coupon.objects.create(code="SAVE10", discount_percent=10)
         for count, client in enumerate((self.first, self.first, self.second), start=1):
             self.add(client, 10)
@@ -334,11 +332,34 @@ class ReservationAndReviewTests(TestCase):
         self.assertFalse(Review.objects.exists())
 
 
-@override_settings(CACHES=LOCMEM)
-class RegistrationConcurrencyTests(TransactionTestCase):
-    def test_one_registration_wins_and_only_that_session_is_authenticated(self):
+@override_settings(CACHES=LOCMEM, MEDIA_ROOT=MEDIA_ROOT)
+class WebConcurrencyTests(TransactionTestCase):
+    def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
+
+    def test_two_sessions_of_one_reviewer_publish_only_once(self):
+        product = make_product()
+        author = User.objects.create_user("reviewer@example.com", "Sup3r-secret!")
+        clients = [Client(), Client()]
+        for client in clients:
+            client.force_login(author)
+        barrier = Barrier(2, timeout=30)
+
+        def publish(pair):
+            index, client = pair
+            try:
+                barrier.wait()
+                return client.post(f"/products/{product.pk}/review/", {"text": f"Opinion {index}"}).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(publish, enumerate(clients))), [302, 302])
+        review = Review.objects.get(product=product, user=author)
+        self.assertIn(review.text, ("Opinion 0", "Opinion 1"))
+
+    def test_one_registration_wins_and_only_that_session_is_authenticated(self):
         barrier = Barrier(8, timeout=30)
         email = "concurrent@example.com"
 
