@@ -359,17 +359,54 @@ class DeviceTrustAndAuthCapTests(TestCase):
         codes = [self.admin_login(browser, password=f"bad{i}").status_code for i in range(3)]
         self.assertEqual(codes[-1], 429)
 
-    def test_password_hashing_is_capped_per_process(self):
-        slots = [security._AUTH_SLOTS.acquire(blocking=False) for _ in range(settings.AUTH_HASH_CONCURRENCY)]
-        self.assertTrue(all(slots))
+    def fill(self, pool):
+        slots = security._auth_pool(pool)
+        taken = 0
+        while slots.acquire(blocking=False):
+            taken += 1
+        self.addCleanup(lambda: [slots.release() for _ in range(taken)])
+        return taken
+
+    def register(self):
+        return self.client_at().post(
+            "/accounts/register/",
+            {"email": "new@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
+        )
+
+    def test_password_hashing_is_capped_per_surface(self):
+        self.assertEqual(self.fill("admin"), settings.AUTH_HASH_CONCURRENCY)
+        self.assertEqual(self.admin_login(self.client_at()).status_code, 429)
+        self.fill("register")
+        self.assertEqual(self.register().status_code, 429)
+
+    def test_customer_flood_cannot_starve_admin_or_register(self):
+        # FaradAI #1/#2 via CPU: a full customer pool must not lock the admin out.
+        self.fill("customer")
+        self.assertEqual(
+            self.client_at().post("/accounts/login/", {"username": "x@example.com", "password": "x"}).status_code,
+            429,
+        )
+        self.assertEqual(self.admin_login(self.client_at()).status_code, 302)
+        self.assertEqual(self.register().status_code, 302)
+
+    def test_trusted_device_has_a_reserved_slot(self):
+        admin_browser = self.client_at()
+        self.assertEqual(self.admin_login(admin_browser).status_code, 302)
+        admin_browser.post("/admin/logout/")
+        self.fill("admin")
+        self.assertEqual(self.admin_login(self.client_at()).status_code, 429)
+        self.assertEqual(self.admin_login(admin_browser).status_code, 302)
+
+    def test_rejection_by_saturation_is_not_a_failed_attempt(self):
+        slots = security._auth_pool("admin")
+        taken = 0
+        while slots.acquire(blocking=False):
+            taken += 1
+        attacker = self.client_at()
         try:
-            self.assertEqual(self.admin_login(self.client_at()).status_code, 429)
-            register = self.client_at().post(
-                "/accounts/register/",
-                {"email": "new@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
-            )
-            self.assertEqual(register.status_code, 429)
+            for _ in range(4):
+                self.assertEqual(self.admin_login(attacker, password="bad").status_code, 429)
         finally:
-            for _ in slots:
-                security._AUTH_SLOTS.release()
+            for _ in range(taken):
+                slots.release()
         self.assertEqual(self.admin_login(self.client_at()).status_code, 302)

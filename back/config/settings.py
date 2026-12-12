@@ -132,6 +132,8 @@ RATE_LIMITS = {
     "coupon": (10, 10 * 60),
     "review": (5, 10 * 60),
     "checkout": (10, 10 * 60),
+    # Agregar, cambiar o quitar del carrito: holgado para clientes, frena el spam anónimo.
+    "cart": (60, 10 * 60),
 }
 
 # --- Idioma y hora ---------------------------------------------------------

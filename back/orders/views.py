@@ -58,6 +58,7 @@ def cart_detail(request):
 
 
 @require_POST
+@rate_limit("cart")
 def cart_add(request):
     form = CartItemForm(request.POST)
     if form.is_valid():
@@ -72,6 +73,7 @@ def cart_add(request):
 
 
 @require_POST
+@rate_limit("cart")
 def cart_update(request):
     form = CartItemForm(request.POST)
     if form.is_valid():
@@ -85,6 +87,7 @@ def cart_update(request):
 
 
 @require_POST
+@rate_limit("cart")
 def cart_remove(request):
     form = CartRemoveForm(request.POST)
     if form.is_valid():
