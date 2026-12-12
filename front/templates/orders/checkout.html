@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Confirmar compra{% endblock %}
 {% block content %}
-<article>
+<article class="panel">
   <h1>Confirmar compra</h1>
   <table>
     <thead><tr><th>Producto</th><th>Cantidad</th><th>Subtotal</th></tr></thead>
@@ -13,7 +13,7 @@
     <tr><th>Total</th><th>$ {{ quote.total|floatformat:"2g" }}</th></tr>
   </table>
   <h3>Envío a</h3>
-  {% if user.shipping_address %}<p class="review">{{ user.shipping_address }}</p>{% else %}<p>No cargaste una dirección. <a href="{% url 'accounts:profile' %}">Agregala en tu perfil</a>.</p>{% endif %}
+  {% if user.shipping_address %}<p class="address">{{ user.shipping_address }}</p>{% else %}<p>No cargaste una dirección. <a href="{% url 'accounts:profile' %}">Agregala en tu perfil</a>.</p>{% endif %}
   <form method="post">{% csrf_token %}
     <button type="submit">Crear pedido</button>
   </form>

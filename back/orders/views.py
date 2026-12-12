@@ -6,6 +6,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
+from config.security import rate_limit
 from orders import cart as session_cart
 from orders.forms import CartItemForm, CartRemoveForm, CouponForm, PaymentForm
 from orders.models import Order
@@ -89,6 +90,7 @@ def cart_remove(request):
 
 
 @require_POST
+@rate_limit("coupon")
 def cart_coupon(request):
     form = CouponForm(request.POST)
     code = form.cleaned_data["code"].strip() if form.is_valid() else None
@@ -109,6 +111,7 @@ def cart_coupon(request):
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@rate_limit("checkout")
 def checkout(request):
     if request.method == "POST":
         try:

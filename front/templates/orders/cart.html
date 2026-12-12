@@ -36,7 +36,7 @@
     <button type="submit" class="secondary">Aplicar</button>
     {% if coupon %}<small class="muted">Cupón aplicado: {{ coupon|upper }}. Enviá el campo vacío para quitarlo.</small>{% endif %}
   </form>
-  <article>
+  <article class="panel">
     <table class="totals">
       <tr><td>Subtotal</td><td>$ {{ quote.subtotal|floatformat:"2g" }}</td></tr>
       <tr><td>Descuento</td><td>− $ {{ quote.discount|floatformat:"2g" }}</td></tr>
@@ -46,6 +46,6 @@
   </article>
 </div>
 {% else %}
-  <p>Tu carrito está vacío. <a href="{% url 'catalog:product_list' %}">Ver catálogo</a></p>
+  <div class="empty"><div class="big">🛒</div><p>Tu carrito está vacío.</p><a href="{% url 'catalog:product_list' %}" role="button">Ver catálogo</a></div>
 {% endif %}
 {% endblock %}

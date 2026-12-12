@@ -155,3 +155,111 @@ class WebSecurityTests(TestCase):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 302)
                 self.assertIn("/accounts/login/", response["Location"])
+
+
+LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "rate-tests"}}
+TIGHT = {"register": (2, 60), "coupon": (2, 60), "review": (2, 60), "checkout": (2, 60)}
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT, CACHES=LOCMEM, RATE_LIMITS=TIGHT)
+class AbuseLimitTests(TestCase):
+    """Throttling of actions that cost nothing to an attacker (CWE-770/307)."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.product = make_product("Mate", "100.00", stock=50)
+        self.user = User.objects.create_user("rate@example.com", "Sup3r-secret!", shipping_address="Calle")
+
+    def test_registration_is_rate_limited(self):
+        codes = []
+        for i in range(3):
+            self.client.logout()  # A bot signs up fresh accounts from the same IP.
+            codes.append(
+                self.client.post(
+                    "/accounts/register/",
+                    {"email": f"bot{i}@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
+                ).status_code
+            )
+        self.assertEqual(codes, [302, 302, 429])
+        self.assertEqual(User.objects.filter(email__startswith="bot").count(), 2)
+
+    def test_coupon_guessing_is_rate_limited(self):
+        codes = [self.client.post("/cart/coupon/", {"code": f"GUESS{i}"}).status_code for i in range(3)]
+        self.assertEqual(codes, [302, 302, 429])
+
+    def test_review_spam_is_rate_limited(self):
+        self.client.force_login(self.user)
+        codes = [
+            self.client.post(f"/products/{self.product.pk}/review/", {"text": f"spam {i}"}).status_code
+            for i in range(3)
+        ]
+        self.assertEqual(codes[-1], 429)
+        self.assertEqual(Review.objects.count(), 2)
+
+    def test_checkout_is_rate_limited(self):
+        self.client.force_login(self.user)
+        codes = []
+        for _ in range(3):
+            self.client.post("/cart/add/", {"product_id": self.product.pk, "quantity": 1})
+            codes.append(self.client.post("/checkout/").status_code)
+        self.assertEqual(codes[-1], 429)
+        self.assertEqual(Order.objects.count(), 2)
+
+    def test_reviewer_email_is_not_disclosed(self):
+        Review.objects.create(product=self.product, user=self.user, text="Muy bueno")
+        page = self.client.get(f"/products/{self.product.pk}/").content.decode()
+        self.assertIn("Muy bueno", page)
+        self.assertNotIn("rate@example.com", page)
+        self.assertNotIn("example.com", page)
+
+    def test_product_page_caps_rendered_reviews(self):
+        Review.objects.bulk_create(
+            [Review(product=self.product, user=self.user, text=f"review-{i:03d}") for i in range(60)]
+        )
+        page = self.client.get(f"/products/{self.product.pk}/").content.decode()
+        self.assertEqual(page.count("review-0"), 50)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT, CACHES=LOCMEM)
+class JudgeReportRegressionTests(TestCase):
+    """Regressions for the 500 errors seen in the judges' attack logs."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.product = make_product("Mate", "100.00", stock=5)
+
+    def test_search_with_null_byte_does_not_crash(self):
+        for query in ("%00", "a%00b", "%00%00mate", "mat%00e"):
+            with self.subTest(query=query):
+                response = self.client.get(f"/?q={query}")
+                self.assertEqual(response.status_code, 200)
+        self.assertContains(self.client.get("/?q=ma%00te"), "Mate")
+
+    def test_concurrent_duplicate_registration_returns_form_error_not_500(self):
+        """Two sign-ups with the same email pass form validation at once; the DB rejects one."""
+        from unittest import mock
+
+        from accounts.forms import RegisterForm
+
+        User.objects.create_user("race@example.com", "Sup3r-secret!")
+        # Both validation checks pass for both requests in a real race; only the DB insert fails.
+        with mock.patch.object(RegisterForm, "clean_email", lambda form: form.cleaned_data["email"].lower()), \
+                mock.patch.object(RegisterForm, "validate_unique", lambda form: None), \
+                mock.patch.object(User, "validate_constraints", lambda *args, **kwargs: None), \
+                mock.patch.object(User, "validate_unique", lambda *args, **kwargs: None):
+            with self.assertNoLogs("django.request", level="ERROR"):
+                response = self.client.post(
+                    "/accounts/register/",
+                    {"email": "race@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No se pudo crear la cuenta con ese email.")
+        self.assertNotContains(response, "already exists")
+        self.assertEqual(User.objects.filter(email="race@example.com").count(), 1)
+        self.assertNotIn("_auth_user_id", self.client.session)

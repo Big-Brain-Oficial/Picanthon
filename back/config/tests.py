@@ -105,6 +105,12 @@ class LoginRateLimitTests(SimpleTestCase):
         self.assertEqual(codes, [200, 200, 200, 200, 429])
         self.assertEqual(self.post(ip="2.2.2.2", username="u9").status_code, 200)
 
+    @override_settings(LOGIN_RATE_LIMIT_ACCOUNT_GLOBAL=3, LOGIN_RATE_LIMIT_IP=100)
+    def test_account_limit_holds_across_many_ips(self):
+        codes = [self.post(ip=f"10.0.0.{i}", username="victim@x.com").status_code for i in range(4)]
+        self.assertEqual(codes, [200, 200, 200, 429])
+        self.assertEqual(self.post(ip="10.0.1.1", username="other@x.com").status_code, 200)
+
     def test_get_is_not_limited(self):
         for _ in range(10):
             self.assertEqual(self.view(RequestFactory().get("/")).status_code, 200)

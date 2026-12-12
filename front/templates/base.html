@@ -1,5 +1,5 @@
 {% load static %}<!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,12 +8,12 @@
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
 </head>
 <body>
-  <header class="container">
-    <nav>
-      <ul><li><a href="{% url 'catalog:product_list' %}" class="brand">🌶️ Picanthon</a></li></ul>
+  <header class="site-header">
+    <nav class="container">
+      <ul><li><a href="{% url 'catalog:product_list' %}" class="brand">🌶️ Pican<span>thon</span></a></li></ul>
       <ul>
         <li><a href="{% url 'catalog:product_list' %}">Catálogo</a></li>
-        <li><a href="{% url 'orders:cart' %}">Carrito</a></li>
+        <li><a href="{% url 'orders:cart' %}" class="cart-link">🛒 Carrito</a></li>
         {% if user.is_authenticated %}
           <li><a href="{% url 'orders:order_list' %}">Mis pedidos</a></li>
           <li><a href="{% url 'accounts:profile' %}">Perfil</a></li>
@@ -36,6 +36,6 @@
     {% endif %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="container"><small class="muted">Picanthon · tienda de demostración. Los pagos son simulados.</small></footer>
+  <footer class="site-footer container"><small class="muted">🌶️ Picanthon · tienda de demostración · los pagos son simulados</small></footer>
 </body>
 </html>

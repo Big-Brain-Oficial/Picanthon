@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F, Sum
 from django.db.models.functions import Coalesce
@@ -37,6 +38,7 @@ MAX_PENDING_ORDERS_PER_USER = 5
 MAX_PENDING_UNITS_PER_USER = 20
 MAX_PRODUCT_ID_DIGITS = 19
 RELEASE_BATCH_SIZE = 200
+RELEASE_THROTTLE_SECONDS = 30
 
 # Simulated gateway (AGENTS.md, F06): only this test card is approved.
 TEST_CARD_NUMBER = "4242424242424242"
@@ -346,3 +348,14 @@ def release_expired_orders():
     if expired:
         logger.info("Released %s expired orders", len(expired))
     return len(expired)
+
+
+def release_expired_orders_throttled():
+    """Run release_expired_orders at most once per RELEASE_THROTTLE_SECONDS.
+
+    For read-only pages: keeps displayed stock fresh without turning every GET
+    into a database write (CWE-400). Checkout and payment call the unthrottled one.
+    """
+    if cache.add("orders:release-expired", 1, timeout=RELEASE_THROTTLE_SECONDS):
+        return release_expired_orders()
+    return 0
