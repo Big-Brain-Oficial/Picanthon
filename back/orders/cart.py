@@ -20,7 +20,11 @@ def _valid_quantity(quantity):
 def get_cart(request):
     """Return a cleaned copy of the session cart, dropping invalid entries."""
     raw = request.session.get(CART_SESSION_KEY)
+    if raw is None:
+        # Reading an empty cart must not create a session row (CWE-400).
+        return {}
     if not isinstance(raw, dict):
+        _save(request, {})
         return {}
     cart = {
         key: quantity
@@ -76,8 +80,8 @@ def update_item(request, product_id, quantity):
 
 def remove_item(request, product_id):
     cart = get_cart(request)
-    cart.pop(str(product_id), None)
-    _save(request, cart)
+    if cart.pop(str(product_id), None) is not None:
+        _save(request, cart)
 
 
 def clear_cart(request):

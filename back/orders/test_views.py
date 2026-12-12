@@ -7,6 +7,7 @@ from decimal import Decimal
 from threading import Barrier
 from unittest import mock
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.core.cache import cache
@@ -163,7 +164,7 @@ class WebSecurityTests(TestCase):
 
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "rate-tests"}}
-TIGHT = {"register": (2, 60), "coupon": (2, 60), "review": (2, 60), "checkout": (2, 60)}
+TIGHT = {"register": (2, 60), "coupon": (2, 60), "review": (2, 60), "checkout": (2, 60), "cart": (60, 60)}
 
 
 @override_settings(MEDIA_ROOT=MEDIA_ROOT, CACHES=LOCMEM, RATE_LIMITS=TIGHT)
@@ -384,3 +385,45 @@ class WebConcurrencyTests(TransactionTestCase):
         losers = [result for result in results if result != (302, str(winner.pk))]
         self.assertEqual(len(losers), 7)
         self.assertTrue(all(result in ((200, None), (429, None)) for result in losers), results)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT, CACHES=LOCMEM)
+class AnonymousCartSessionTests(TestCase):
+    """Anonymous cart traffic must not grow the session table without limit."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.product = make_product(stock=5)
+
+    def sessions(self):
+        from django.contrib.sessions.models import Session
+
+        return Session.objects.count()
+
+    def test_viewing_empty_cart_creates_no_session(self):
+        before = self.sessions()
+        response = self.client.get("/cart/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.sessions(), before)
+        self.assertNotIn("sessionid", response.cookies)
+
+    def test_rejected_cart_posts_create_no_session(self):
+        before = self.sessions()
+        self.client.post("/cart/add/", {"product_id": 999999, "quantity": 1})
+        self.client.post("/cart/remove/", {"product_id": self.product.pk})
+        self.client.post("/cart/update/", {"product_id": self.product.pk, "quantity": 2})
+        self.assertEqual(self.sessions(), before)
+
+    def test_adding_a_real_product_still_uses_the_session(self):
+        self.client.post("/cart/add/", {"product_id": self.product.pk, "quantity": 2})
+        self.assertEqual(self.client.session["cart"], {str(self.product.pk): 2})
+
+    @override_settings(RATE_LIMITS={**settings.RATE_LIMITS, "cart": (3, 600)})
+    def test_cart_mutations_are_rate_limited(self):
+        codes = [
+            self.client.post("/cart/add/", {"product_id": self.product.pk, "quantity": 1}).status_code
+            for _ in range(4)
+        ]
+        self.assertEqual(codes, [302, 302, 302, 429])
+        self.assertEqual(self.client.post("/cart/remove/", {"product_id": self.product.pk}).status_code, 429)

@@ -9,6 +9,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.test import TestCase, override_settings
 from PIL import Image
 
@@ -228,3 +229,47 @@ class PublishReviewTests(TestCase):
         with self.assertRaises(PermissionDenied):
             publish_review(AnonymousUser(), self.product, "Hola")
         self.assertEqual(Review.objects.count(), 0)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class ProductAdminStockTests(TestCase):
+    """An admin edit never overwrites stock sold while the form was open (CWE-362)."""
+
+    def setUp(self):
+        self.product = make_product(stock=5)
+        admin_user = get_user_model().objects.create_superuser(email="root@example.com", password="x")
+        self.client.force_login(admin_user)
+        self.url = f"/admin/catalog/product/{self.product.pk}/change/"
+
+    def edit(self, stock, seen=5, price="150.00"):
+        return self.client.post(
+            self.url, {"name": "Mate", "price": price, "stock": str(stock), "stock_seen": str(seen)}
+        )
+
+    def sell(self, units):
+        Product.objects.filter(pk=self.product.pk).update(stock=F("stock") - units)
+
+    def stock(self):
+        self.product.refresh_from_db()
+        return self.product.stock
+
+    def test_form_remembers_the_stock_it_showed(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, 'name="stock_seen"')
+        self.assertContains(response, 'value="5"')
+
+    def test_price_edit_keeps_units_sold_meanwhile(self):
+        self.sell(3)
+        self.assertEqual(self.edit(stock=5).status_code, 302)
+        self.product.refresh_from_db()
+        self.assertEqual((self.product.price, self.product.stock), (Decimal("150.00"), 2))
+
+    def test_stock_edit_applies_the_difference(self):
+        self.sell(3)
+        self.edit(stock=8)
+        self.assertEqual(self.stock(), 5)
+
+    def test_stock_never_goes_negative(self):
+        self.sell(4)
+        self.edit(stock=0)
+        self.assertEqual(self.stock(), 0)

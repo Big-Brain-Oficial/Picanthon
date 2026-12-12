@@ -88,25 +88,50 @@ def _too_many_requests(request, retry_after=WINDOW_SECONDS):
 # --- Procesamiento de contraseñas ------------------------------------------
 # PBKDF2 cuesta más de un segundo de CPU por intento. Un tope por proceso evita
 # que una ráfaga de logins o registros deje sin hilos al resto del sitio (#5-#7).
-_AUTH_SLOTS = threading.BoundedSemaphore(settings.AUTH_HASH_CONCURRENCY)
+# Cada superficie tiene su propio cupo: inundar el login de clientes no deja sin
+# lugar al admin. Los navegadores con cookie de dispositivo tienen un lugar
+# reservado que nadie sin una contraseña válida puede ocupar.
+_AUTH_POOLS = {
+    name: threading.BoundedSemaphore(settings.AUTH_HASH_CONCURRENCY)
+    for name in ("customer", "admin", "register")
+}
+_AUTH_POOLS["trusted"] = threading.BoundedSemaphore(1)
 
 
-def limit_auth_concurrency(view):
-    """Responde 429 al instante si ya hay demasiados POST procesando contraseñas."""
+def _auth_pool(name):
+    return _AUTH_POOLS.setdefault(name, threading.BoundedSemaphore(settings.AUTH_HASH_CONCURRENCY))
 
-    @wraps(view)
-    def wrapper(request, *args, **kwargs):
-        if request.method != "POST":
-            return view(request, *args, **kwargs)
-        if not _AUTH_SLOTS.acquire(blocking=False):
-            logger.warning("Autenticación saturada: POST rechazado")
-            return _too_many_requests(request, retry_after=5)
-        try:
-            return view(request, *args, **kwargs)
-        finally:
-            _AUTH_SLOTS.release()
 
-    return wrapper
+def _run_with_auth_slot(pool, view, request, *args, **kwargs):
+    """Ejecuta la vista con un lugar del cupo, o devuelve None si está lleno."""
+    slots = _auth_pool(pool)
+    if not slots.acquire(blocking=False):
+        logger.warning("Autenticación %s saturada: POST rechazado", pool)
+        return None
+    try:
+        return view(request, *args, **kwargs)
+    finally:
+        slots.release()
+
+
+def limit_auth_concurrency_for(pool):
+    """Responde 429 al instante si el cupo `pool` ya está procesando contraseñas."""
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(request, *args, **kwargs):
+            if request.method != "POST":
+                return view(request, *args, **kwargs)
+            response = _run_with_auth_slot(pool, view, request, *args, **kwargs)
+            return response if response is not None else _too_many_requests(request, retry_after=5)
+
+        return wrapper
+
+    return decorator
+
+
+# Registro de clientes. El login aplica su propio cupo en login_rate_limit_for.
+limit_auth_concurrency = limit_auth_concurrency_for("register")
 
 
 # --- Cookie de dispositivo (OWASP: device cookies) -------------------------
@@ -171,8 +196,6 @@ def login_rate_limit_for(surface):
     account_scope = f"login:{surface}:account"
 
     def decorator(view):
-        guarded = limit_auth_concurrency(view)
-
         @wraps(view)
         def wrapper(request, *args, **kwargs):
             if request.method != "POST":
@@ -185,7 +208,11 @@ def login_rate_limit_for(surface):
                     attempts[f"{field}|{ip}|{account}"] = account
             trusted = set(_trusted_digests(request))
             if attempts and all(_account_digest(a) in trusted for a in attempts.values()):
-                response = guarded(request, *args, **kwargs)
+                response = _run_with_auth_slot("trusted", view, request, *args, **kwargs)
+                if response is None:
+                    response = _run_with_auth_slot(surface, view, request, *args, **kwargs)
+                if response is None:
+                    return _too_many_requests(request, retry_after=5)
                 user = getattr(request, "login_user", None)
                 if user is not None:
                     _remember_device(response, request, user.get_username().lower())
@@ -201,7 +228,13 @@ def login_rate_limit_for(surface):
                     "Login %s bloqueado por límite de intentos. IP %s", surface, ip
                 )
                 return _too_many_requests(request)
-            response = guarded(request, *args, **kwargs)
+            response = _run_with_auth_slot(surface, view, request, *args, **kwargs)
+            if response is None:
+                # Rechazado por saturación, sin probar la contraseña: no cuenta como intento.
+                _forgive(ip_scope, ip)
+                for value in attempts:
+                    _forgive(account_scope, value)
+                return _too_many_requests(request, retry_after=5)
             user = getattr(request, "login_user", None)
             if user is not None:
                 _forgive(ip_scope, ip)
