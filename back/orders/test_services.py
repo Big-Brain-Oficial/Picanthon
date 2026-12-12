@@ -366,3 +366,61 @@ class ConcurrentPaymentTests(TransactionTestCase):
         self.assertEqual(len(references), 4)
         self.assertEqual(set(references), {order.payment_reference})
         self.assertEqual(product.stock, 2)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class AdminAccessTests(TestCase):
+    """F10: staff manages products and reads every order; customers get nothing."""
+
+    def setUp(self):
+        self.product = make_product("Mate", "100.00", stock=5)
+        self.buyer = make_buyer()
+        self.order = create_order_from_cart(self.buyer, {str(self.product.pk): 1})
+        self.admin = User.objects.create_superuser(email="root@example.com", password="x")
+
+    def test_customer_cannot_reach_admin(self):
+        self.client.force_login(self.buyer)
+        for url in (
+            "/admin/",
+            "/admin/orders/order/",
+            f"/admin/orders/order/{self.order.pk}/change/",
+            "/admin/catalog/product/add/",
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("/admin/login/", response["Location"])
+        before = snapshot()
+        self.client.post(f"/admin/catalog/product/{self.product.pk}/delete/", {"post": "yes"})
+        self.assertEqual(snapshot(), before)
+
+    def test_admin_sees_all_orders_read_only(self):
+        other = make_buyer("other@example.com")
+        create_order_from_cart(other, {str(self.product.pk): 1})
+        self.client.force_login(self.admin)
+        response = self.client.get("/admin/orders/order/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "buyer@example.com")
+        self.assertContains(response, "other@example.com")
+        self.assertEqual(self.client.get(f"/admin/orders/order/{self.order.pk}/change/").status_code, 200)
+
+        before = snapshot()
+        self.assertEqual(self.client.get("/admin/orders/order/add/").status_code, 403)
+        self.client.post(
+            f"/admin/orders/order/{self.order.pk}/change/",
+            {"status": "paid", "total": "1.00", "payment_reference": "FAKE"},
+        )
+        self.assertEqual(self.client.post(f"/admin/orders/order/{self.order.pk}/delete/", {"post": "yes"}).status_code, 403)
+        self.order.refresh_from_db()
+        self.assertEqual((self.order.status, self.order.payment_reference), (Order.Status.PENDING, None))
+        self.assertEqual(snapshot(), before)
+
+    def test_admin_changes_product_price(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            f"/admin/catalog/product/{self.product.pk}/change/",
+            {"name": "Mate", "price": "150.00", "stock": "5"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.price, Decimal("150.00"))
