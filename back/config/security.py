@@ -1,6 +1,7 @@
 """Controles compartidos. R2 aplica login_rate_limit a la vista de login."""
 
 import hashlib
+import logging
 from functools import wraps
 
 from django.conf import settings
@@ -10,6 +11,8 @@ from django.template import TemplateDoesNotExist
 from django.template.loader import render_to_string
 
 WINDOW_SECONDS = 60
+
+logger = logging.getLogger(__name__)
 
 
 def client_ip(request):
@@ -64,6 +67,8 @@ def login_rate_limit(view):
                     hits = _hit("account", f"{field}|{ip}|{account}")
                     blocked = blocked or hits > settings.LOGIN_RATE_LIMIT_ACCOUNT
             if blocked:
+                # Sin la cuenta: los logs no llevan datos de clientes.
+                logger.warning("Login bloqueado por límite de intentos. IP %s", ip)
                 return _too_many_requests(request)
         return view(request, *args, **kwargs)
 
