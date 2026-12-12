@@ -150,3 +150,10 @@ class Review(models.Model):
 
     def __str__(self):
         return f"Review {self.pk} on {self.product_id}"
+
+
+class ReviewQuota(models.Model):
+    """Lifetime publications for a product/network pair, independent of moderation."""
+
+    key = models.CharField(max_length=64, primary_key=True)
+    used = models.PositiveSmallIntegerField(default=0)

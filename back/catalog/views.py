@@ -7,7 +7,7 @@ from django.views.decorators.http import require_POST, require_safe
 from catalog.forms import ReviewForm
 from catalog.models import Product
 from catalog.services import publish_review
-from config.security import rate_limit
+from config.security import client_ip, rate_limit
 from orders.forms import CartItemForm
 from orders.services import release_expired_orders_throttled
 
@@ -15,6 +15,7 @@ MAX_QUERY_LENGTH = 100
 MAX_REVIEWS_SHOWN = 50
 INVALID_REVIEW = "La reseña no puede estar vacía ni superar el máximo de caracteres."
 REVIEW_ERRORS = {
+    "review_quota_reached": "Esta conexión ya alcanzó el límite de 5 reseñas para este producto.",
     "duplicate_review": "Ya publicaste una reseña de este producto.",
     "invalid_review": INVALID_REVIEW,
 }
@@ -59,7 +60,7 @@ def add_review(request, pk):
         messages.error(request, INVALID_REVIEW)
     else:
         try:
-            publish_review(request.user, product, form.cleaned_data["text"])
+            publish_review(request.user, product, form.cleaned_data["text"], client_key=client_ip(request))
         except ValidationError as error:
             code = getattr(error, "code", None)
             messages.error(request, REVIEW_ERRORS.get(code, "No se pudo publicar la reseña."))

@@ -325,6 +325,26 @@ class ReservationAndReviewTests(TestCase):
         self.assertEqual(Review.objects.filter(product=self.product).count(), 2)
         self.assertEqual(Review.objects.get(product=other).user, self.alice)
 
+    def test_permanent_quota_survives_cache_clear_and_review_deletion(self):
+        url = f"/products/{self.product.pk}/review/"
+        for index in range(5):
+            author = User.objects.create_user(f"quota{index}@example.com")
+            self.first.force_login(author)
+            self.first.post(url, {"text": f"Comentario {index}"})
+        self.assertEqual(Review.objects.count(), 5)
+        # The existing short-term limiter is independent of the permanent quota.
+        self.assertEqual(self.second.post(url, {"text": "Sexta"}).status_code, 429)
+        cache.clear()
+        Review.objects.get(text="Comentario 0").delete()
+        response = self.second.post(url, {"text": "Sexta"}, follow=True)
+        self.assertContains(response, "límite de 5 reseñas para este producto")
+        self.assertEqual(Review.objects.count(), 4)
+        other = make_product("Otro")
+        self.second.post(f"/products/{other.pk}/review/", {"text": "Otro producto"})
+        self.assertTrue(Review.objects.filter(product=other, user=self.bob).exists())
+        self.second.post(url, {"text": "Otra IP"}, REMOTE_ADDR="192.0.2.11")
+        self.assertTrue(Review.objects.filter(product=self.product, user=self.bob).exists())
+
     def test_invalid_reviews_leave_no_rows(self):
         for text in ("   ", "a" * 2001):
             response = self.first.post(f"/products/{self.product.pk}/review/", {"text": text}, follow=True)
@@ -337,6 +357,31 @@ class WebConcurrencyTests(TransactionTestCase):
     def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
+
+    @override_settings(BEHIND_PROXY=False)
+    def test_only_one_account_can_claim_last_network_slot(self):
+        product = make_product()
+        url = f"/products/{product.pk}/review/"
+        clients = [Client(REMOTE_ADDR="192.0.2.20") for _ in range(6)]
+        for index, client in enumerate(clients):
+            client.force_login(User.objects.create_user(f"slot{index}@example.com"))
+        for client in clients[:4]:
+            client.post(url, {"text": "Reseña inicial"})
+        self.assertEqual(Review.objects.count(), 4)
+        cache.clear()
+        barrier = Barrier(2, timeout=30)
+
+        def publish(client):
+            try:
+                barrier.wait()
+                return client.post(url, {"text": "Última plaza"}).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(publish, clients[4:])), [302, 302])
+        self.assertEqual(Review.objects.filter(text="Última plaza").count(), 1)
+        self.assertEqual(Review.objects.count(), 5)
 
     def test_two_sessions_of_one_reviewer_publish_only_once(self):
         product = make_product()
