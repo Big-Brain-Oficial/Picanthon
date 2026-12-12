@@ -4,8 +4,8 @@
 .venv
 .env*
 **/__pycache__
-media
-staticfiles
+**/media
+**/staticfiles
 private
 docs
 *.md

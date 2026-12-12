@@ -30,7 +30,7 @@ class HeaderTests(SimpleTestCase):
         response = self.client.get("/healthz")
         csp = response["Content-Security-Policy"]
         self.assertIn("default-src 'self'", csp)
-        self.assertIn("form-action 'self' https://", csp)
+        self.assertIn("form-action 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertEqual(response["X-Frame-Options"], "DENY")
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")

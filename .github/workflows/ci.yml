@@ -47,10 +47,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
-      - run: python manage.py check
-      - run: python manage.py makemigrations --check --dry-run
-      - run: python manage.py migrate --noinput
+          cache-dependency-path: back/requirements.txt
+      - run: pip install -r back/requirements.txt
+      - run: python back/manage.py check
+      - run: python back/manage.py makemigrations --check --dry-run
+      - run: python back/manage.py migrate --noinput
       - run: python manage.py test
+        working-directory: back
       - name: Construir la imagen de despliegue
         run: docker build -t picanthon .

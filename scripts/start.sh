@@ -2,6 +2,8 @@
 # Arranque en Railway. El volumen no existe en pre-deploy: lo que toca imágenes va acá.
 set -eu
 
+cd "$(dirname "$0")/../back"
+
 export HOME=/tmp
 export MEDIA_ROOT="${MEDIA_ROOT:-/data/media}"
 mkdir -p "$MEDIA_ROOT"

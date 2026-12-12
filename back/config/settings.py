@@ -7,7 +7,8 @@ import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.csp import CSP
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent  # back/
+FRONT_DIR = BASE_DIR.parent / "front"
 
 
 def env_list(name, default=""):
@@ -30,7 +31,6 @@ def env_required(name, dev_default):
 SECRET_KEY = env_required("SECRET_KEY", "solo-para-desarrollo-local")
 ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1" if DEBUG else "")
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
-SITE_URL = env_required("SITE_URL", "http://localhost:8000").rstrip("/")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -62,7 +62,7 @@ WSGI_APPLICATION = "config.wsgi.application"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [BASE_DIR / "templates"],
+        "DIRS": [FRONT_DIR / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -135,7 +135,7 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STATICFILES_DIRS = [BASE_DIR / "static"]
+STATICFILES_DIRS = [FRONT_DIR / "static"]
 WHITENOISE_ALLOW_ALL_ORIGINS = False
 
 MEDIA_URL = "/media/"
@@ -151,18 +151,6 @@ STORAGES = {
         )
     },
 }
-
-# --- Pagos (los consume orders.services) -----------------------------------
-
-PAYMENT_API_KEY = os.environ.get("PAYMENT_API_KEY", "")
-PAYMENT_SANDBOX_URL = os.environ.get(
-    "PAYMENT_SANDBOX_URL", "https://api.stripe.com"
-).rstrip("/")
-PAYMENT_CURRENCY = os.environ.get("PAYMENT_CURRENCY", "ars").lower()
-# Origen de la página de pago: el navegador es redirigido ahí tras un POST.
-PAYMENT_CHECKOUT_ORIGIN = os.environ.get(
-    "PAYMENT_CHECKOUT_ORIGIN", "https://checkout.stripe.com"
-).rstrip("/")
 
 # --- Seguridad HTTP --------------------------------------------------------
 
@@ -182,7 +170,6 @@ X_FRAME_OPTIONS = "DENY"
 
 SESSION_COOKIE_SECURE = not DEBUG
 SESSION_COOKIE_HTTPONLY = True
-# Lax: la vuelta desde la pasarela es una navegación GET y conserva la sesión.
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SAMESITE = "Lax"
@@ -194,8 +181,7 @@ SECURE_CSP = {
     "object-src": [CSP.NONE],
     "base-uri": [CSP.SELF],
     "frame-ancestors": [CSP.NONE],
-    # Chrome aplica form-action también a la redirección posterior al POST.
-    "form-action": [CSP.SELF, PAYMENT_CHECKOUT_ORIGIN],
+    "form-action": [CSP.SELF],
 }
 
 # --- Versión y logs --------------------------------------------------------

@@ -5,6 +5,6 @@ workers = int(os.environ.get("WEB_CONCURRENCY", "2"))
 threads = 4
 timeout = 30
 worker_tmp_dir = "/dev/shm"
-# Sin access log propio: Railway ya registra HTTP y las URLs pueden traer referencias de pago.
+# Sin access log propio: Railway ya registra las solicitudes HTTP.
 accesslog = None
 errorlog = "-"
