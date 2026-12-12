@@ -1,25 +1,30 @@
 import shutil
 import tempfile
 import threading
+import io
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
+from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.utils import timezone
 
 from catalog.models import Product
 from catalog.test_services import image_bytes
-from orders.models import Coupon, Order, OrderItem
+from orders.models import ORDER_RESERVATION_MINUTES, Coupon, Order, OrderItem
 from orders.services import (
     MAX_PENDING_ORDERS_PER_USER,
     MAX_PENDING_UNITS_PER_USER,
     confirm_payment,
     create_order_from_cart,
     quote_cart,
+    release_expired_orders,
 )
 
 MEDIA_ROOT = tempfile.mkdtemp(prefix="picanton-test-media-")
@@ -424,3 +429,147 @@ class AdminAccessTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.product.refresh_from_db()
         self.assertEqual(self.product.price, Decimal("150.00"))
+
+
+
+def expire(order):
+    Order.objects.filter(pk=order.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class ReservationExpiryTests(TestCase):
+    """Unpaid orders hold stock for a limited time, then give it back (CWE-400/840)."""
+
+    def setUp(self):
+        self.product = make_product("Mate", "100.00", stock=10)
+        self.buyer = make_buyer()
+
+    def stock(self):
+        self.product.refresh_from_db()
+        return self.product.stock
+
+    def test_new_order_expires_after_reservation_window(self):
+        before = timezone.now()
+        order = create_order_from_cart(self.buyer, {str(self.product.pk): 1})
+        window = timedelta(minutes=ORDER_RESERVATION_MINUTES)
+        self.assertTrue(before + window <= order.expires_at <= timezone.now() + window)
+        self.assertEqual(ORDER_RESERVATION_MINUTES, 15)
+
+    def test_release_cancels_expired_orders_and_returns_stock_once(self):
+        expired = create_order_from_cart(self.buyer, {str(self.product.pk): 3})
+        active = create_order_from_cart(make_buyer("b@example.com"), {str(self.product.pk): 2})
+        paid = create_order_from_cart(make_buyer("c@example.com"), {str(self.product.pk): 1})
+        confirm_payment(paid.pk, TEST_CARD, user=paid.user)
+        expire(expired)
+        expire(paid)
+        self.assertEqual(self.stock(), 4)
+
+        self.assertEqual(release_expired_orders(), 1)
+        self.assertEqual(self.stock(), 7)
+        self.assertEqual(release_expired_orders(), 0)
+        self.assertEqual(self.stock(), 7)
+
+        statuses = dict(Order.objects.values_list("pk", "status"))
+        self.assertEqual(statuses[expired.pk], Order.Status.CANCELLED)
+        self.assertEqual(statuses[active.pk], Order.Status.PENDING)
+        self.assertEqual(statuses[paid.pk], Order.Status.PAID)
+        expired.refresh_from_db()
+        self.assertIsNotNone(expired.cancelled_at)
+        self.assertIsNone(expired.payment_reference)
+
+    def test_expired_order_cannot_be_paid_and_returns_stock(self):
+        order = create_order_from_cart(self.buyer, {str(self.product.pk): 4})
+        expire(order)
+        for _ in range(2):
+            with self.assertRaises(ValidationError) as ctx:
+                confirm_payment(order.pk, TEST_CARD, user=self.buyer)
+            self.assertEqual(ctx.exception.code, "order_expired")
+        order.refresh_from_db()
+        self.assertEqual((order.status, order.payment_reference), (Order.Status.CANCELLED, None))
+        self.assertEqual(self.stock(), 10)
+
+    def test_checkout_reclaims_stock_held_by_expired_orders(self):
+        Product.objects.filter(pk=self.product.pk).update(stock=5)
+        hoarder = make_buyer("hoarder@example.com")
+        hoarded = create_order_from_cart(hoarder, {str(self.product.pk): 5})
+        self.assertEqual(self.stock(), 0)
+        with self.assertRaises(ValidationError):
+            create_order_from_cart(self.buyer, {str(self.product.pk): 1})
+        expire(hoarded)
+        order = create_order_from_cart(self.buyer, {str(self.product.pk): 1})
+        self.assertEqual(order.status, Order.Status.PENDING)
+        self.assertEqual(self.stock(), 4)
+
+    def test_expired_orders_do_not_count_against_pending_limits(self):
+        Product.objects.filter(pk=self.product.pk).update(stock=100)
+        for _ in range(2):
+            expire(create_order_from_cart(self.buyer, {str(self.product.pk): 10}))
+        create_order_from_cart(self.buyer, {str(self.product.pk): 10})
+
+    def test_deleted_product_is_skipped_on_release(self):
+        other = make_product("Yerba", "50.00", stock=5)
+        order = create_order_from_cart(self.buyer, {str(self.product.pk): 1, str(other.pk): 2})
+        other.delete()
+        expire(order)
+        self.assertEqual(release_expired_orders(), 1)
+        self.assertEqual(self.stock(), 10)
+
+    def test_management_command_releases_expired_orders(self):
+        expire(create_order_from_cart(self.buyer, {str(self.product.pk): 2}))
+        out = io.StringIO()
+        call_command("release_expired_orders", stdout=out)
+        self.assertEqual(self.stock(), 10)
+        self.assertIn("1", out.getvalue())
+
+    def test_database_rejects_inconsistent_cancelled_orders(self):
+        order = create_order_from_cart(self.buyer, {str(self.product.pk): 1})
+        for update in (
+            {"status": "cancelled"},  # no cancelled_at
+            {"status": "cancelled", "cancelled_at": timezone.now(), "payment_reference": "x"},
+            {"cancelled_at": timezone.now()},  # pending with cancelled_at
+        ):
+            with self.subTest(update=update), self.assertRaises(IntegrityError), transaction.atomic():
+                Order.objects.filter(pk=order.pk).update(**update)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentExpiryTests(TransactionTestCase):
+    """Payment and expiry racing on the same order: exactly one outcome wins."""
+
+    def test_pay_and_release_race_has_single_outcome(self):
+        product = make_product("Race", "10.00", stock=5)
+        buyer = make_buyer()
+        order = create_order_from_cart(buyer, {str(product.pk): 2})
+        expire(order)
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def pay():
+            try:
+                barrier.wait()
+                confirm_payment(order.pk, TEST_CARD, user=buyer)
+                outcomes.append("paid")
+            except ValidationError as error:
+                outcomes.append(error.code)
+            finally:
+                connection.close()
+
+        def release():
+            try:
+                barrier.wait()
+                outcomes.append(f"released:{release_expired_orders()}")
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=pay), threading.Thread(target=release)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        order.refresh_from_db()
+        product.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.CANCELLED, outcomes)
+        self.assertIn("order_expired", outcomes)
+        self.assertEqual(product.stock, 5, outcomes)  # returned exactly once

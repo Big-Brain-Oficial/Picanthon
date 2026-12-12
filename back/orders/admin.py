@@ -21,7 +21,7 @@ class OrderItemInline(admin.TabularInline):
 class OrderAdmin(admin.ModelAdmin):
     """Orders are read-only in the admin: totals and payment state come from services."""
 
-    list_display = ("id", "user", "status", "total", "created_at")
+    list_display = ("id", "user", "status", "total", "created_at", "expires_at")
     list_filter = ("status",)
     list_select_related = ("user",)
     search_fields = ("id", "user__email")

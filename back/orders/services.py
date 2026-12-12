@@ -4,6 +4,7 @@ Every amount is computed here from persisted prices. Callers pass only the
 session cart (product id -> quantity) and an optional coupon code.
 """
 import hmac
+from collections import defaultdict
 import logging
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
@@ -35,6 +36,7 @@ MAX_PENDING_ORDERS_PER_USER = 5
 # Caps stock an account can hold in unpaid orders (inventory hoarding).
 MAX_PENDING_UNITS_PER_USER = 20
 MAX_PRODUCT_ID_DIGITS = 19
+RELEASE_BATCH_SIZE = 200
 
 # Simulated gateway (AGENTS.md, F06): only this test card is approved.
 TEST_CARD_NUMBER = "4242424242424242"
@@ -174,6 +176,9 @@ def create_order_from_cart(user, cart, coupon_code=None):
     if not normalized:
         raise ValidationError("Your cart is empty.", code="empty_cart")
 
+    # Give back stock held by expired reservations before checking availability.
+    release_expired_orders()
+
     with transaction.atomic():
         # Lock order: user row, then products by pk, then coupon. Always the same.
         buyer = get_user_model().objects.select_for_update().get(pk=user.pk)
@@ -185,7 +190,9 @@ def create_order_from_cart(user, cart, coupon_code=None):
                 "Add a shipping address to your profile before checking out.",
                 code="missing_shipping_address",
             )
-        pending = Order.objects.filter(user=buyer, status=Order.Status.PENDING)
+        pending = Order.objects.filter(
+            user=buyer, status=Order.Status.PENDING, expires_at__gt=timezone.now()
+        )
         pending_units = OrderItem.objects.filter(order__in=pending).aggregate(
             units=Coalesce(Sum("quantity"), 0)
         )["units"]
@@ -257,16 +264,18 @@ def confirm_payment(order_id, card_number, *, user):
     unchanged (same reference, no stock effect). A declined card raises
     ValidationError and leaves the order pending. ``user`` is mandatory: an order
     owned by someone else, or by an inactive account, raises Order.DoesNotExist,
-    exactly like a missing one.
+    exactly like a missing one. An order whose reservation expired is cancelled,
+    its stock returned, and ValidationError(code="order_expired") is raised.
     """
     try:
         order_uuid = order_id if isinstance(order_id, uuid.UUID) else uuid.UUID(str(order_id))
     except (TypeError, ValueError, AttributeError):
         raise Order.DoesNotExist("Order not found.")
 
+    expired = False
     with transaction.atomic():
         order = (
-            Order.objects.select_for_update()
+            Order.objects.select_for_update(of=("self",))
             .filter(pk=order_uuid, user_id=getattr(user, "pk", None), user__is_active=True)
             .first()
         )
@@ -274,12 +283,66 @@ def confirm_payment(order_id, card_number, *, user):
             raise Order.DoesNotExist("Order not found.")
         if order.status == Order.Status.PAID:
             return order
-        if not _card_is_approved(card_number):
+        if order.status == Order.Status.CANCELLED:
+            raise _order_expired()
+        now = timezone.now()
+        if order.expires_at <= now:
+            _cancel_locked_orders([order], now)
+            expired = True
+        elif not _card_is_approved(card_number):
             logger.info("Simulated payment declined for order %s", order.pk)
             raise ValidationError("The payment was declined.", code="payment_declined")
-        order.status = Order.Status.PAID
-        order.payment_reference = f"SIM-{uuid.uuid4().hex}"
-        order.paid_at = timezone.now()
-        order.save(update_fields=["status", "payment_reference", "paid_at"])
+        else:
+            order.status = Order.Status.PAID
+            order.payment_reference = f"SIM-{uuid.uuid4().hex}"
+            order.paid_at = now
+            order.save(update_fields=["status", "payment_reference", "paid_at"])
+    if expired:
+        # Raised after commit so the cancellation and stock return persist.
+        raise _order_expired()
     logger.info("Simulated payment approved for order %s", order.pk)
     return order
+
+
+def _order_expired():
+    return ValidationError(
+        "This order expired before it was paid. Its items were returned to stock.",
+        code="order_expired",
+    )
+
+
+def _cancel_locked_orders(orders, now):
+    """Cancel already-locked pending orders and return their stock exactly once."""
+    order_ids = [order.pk for order in orders]
+    quantities = defaultdict(int)
+    items = OrderItem.objects.filter(order_id__in=order_ids, product__isnull=False)
+    for product_id, quantity in items.values_list("product_id", "quantity"):
+        quantities[product_id] += quantity
+    for product_id in sorted(quantities):  # Stable lock order, same as checkout.
+        Product.objects.filter(pk=product_id).update(stock=F("stock") + quantities[product_id])
+    Order.objects.filter(pk__in=order_ids, status=Order.Status.PENDING).update(
+        status=Order.Status.CANCELLED, cancelled_at=now
+    )
+    for order in orders:
+        order.status = Order.Status.CANCELLED
+        order.cancelled_at = now
+
+
+def release_expired_orders():
+    """Cancel pending orders past their reservation window and return their stock.
+
+    Safe to call often and concurrently: rows locked by a payment in progress are
+    skipped, and each order is released at most once. Returns how many were released.
+    """
+    now = timezone.now()
+    with transaction.atomic():
+        expired = list(
+            Order.objects.select_for_update(skip_locked=True)
+            .filter(status=Order.Status.PENDING, expires_at__lte=now)
+            .order_by("pk")[:RELEASE_BATCH_SIZE]
+        )
+        if expired:
+            _cancel_locked_orders(expired, now)
+    if expired:
+        logger.info("Released %s expired orders", len(expired))
+    return len(expired)
