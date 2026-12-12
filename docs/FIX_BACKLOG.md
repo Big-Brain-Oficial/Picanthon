@@ -1,6 +1,6 @@
 # Picanthon | Backlog para la fase de Fix
 
-Rama local `fix/next-phase`, sin push hasta que llegue el informe de los jueces. Cada corrección trae su prueba de regresión. Suite: `python manage.py test` (96 pruebas) y recorrido completo con `python scripts/e2e.py <url>`.
+Rama `fix/next-phase`. El informe de los jueces llegó: hallazgos, prioridades y reparto por rol en `docs/SCAN_FARADAI.md`. Cada corrección trae su prueba de regresión. Suite: `python manage.py test` (98 pruebas) y recorrido completo con `python scripts/e2e.py <url>`.
 
 ## Listo en la rama (subir cuando se habilite)
 
