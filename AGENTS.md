@@ -1,10 +1,35 @@
-# Reglas del equipo
+# Picanton | Instrucciones para agentes
 
-- Implementá solo funcionalidades web exigidas por la consigna. Si una tarea agrega una función sin requisito explícito, omitila y señalá la duda al equipo.
-- Leé docs/SPEC.md y la tarea. No inventes requisitos ni dependas del historial del chat.
-- A interfaz, B API y persistencia, C lógica e integración. Acordar rutas antes de editar.
-- Una tarea por rama y PR. Coordiná cambios de contrato, CI y dependencias. Preservá cambios ajenos.
-- Usá datos sintéticos y entornos autorizados. Nunca publiques secretos, datos personales, reportes privados ni consignas restringidas.
-- Validá entradas y permisos en servidor. Verificá que una operación rechazada no modifique datos.
-- Preferí pruebas HTTP reales y una prueba de navegador para el recorrido principal. Reportá fallos y controles omitidos.
-- No debilites pruebas para conseguir un resultado verde. Respetá el alcance de cada fase.
+## Alcance
+
+- Leé docs/SPEC.md y la tarea asignada. Trabajá solo en F01–F10 para navegador. Sin extras, pantallas de diagnóstico públicas ni rutas de prueba desplegadas.
+- Una tarea por rama y PR. Indicá ID, rutas de escritura y prueba de aceptación antes de editar. Respetá cambios ajenos. Si necesitás salir del alcance, coordiná con el responsable.
+- Usá $build para implementar, $verify para comprobar y $debug para corregir con una regresión. Leé solo el contexto pertinente.
+
+## Reparto inicial del equipo
+
+Cada responsable implementa interfaz, lógica y pruebas de su dominio. Las rutas son propuestas hasta elegir el stack. Acordar equivalencias antes de programar.
+
+| Responsable | Funciones | Escritura propuesta |
+|---|---|---|
+| A | F01 sesión, F08 perfil, F07 Mis pedidos | src/customer/ y tests/customer/ |
+| B | F02 catálogo, F03 detalle, F09 reseñas, F10 admin | src/catalog/ y tests/catalog/ |
+| C | F04 carrito, F05 cupón, F06 checkout y persistencia de pedidos | src/checkout/ y tests/checkout/ |
+
+- A integra arranque, rutas comunes y CI. Acordá con el equipo cualquier cambio compartido de contratos, dependencias o migraciones. Los límites son instrucciones de trabajo, no permisos técnicos.
+- Antes del primer PR, fijá los datos compartidos. A aporta identidad, rol y dirección. B aporta producto, precio y stock. C aporta el pedido con propietario, dirección al comprar, total y estado para las vistas de A y B.
+- C confirma de inmediato la pasarela requerida. Mientras tanto A y B conectan sesión y catálogo. Primer recorrido integrado: entrar, abrir producto y agregarlo al carrito.
+
+## Controles de implementación
+
+- A: usá autenticación del framework, contraseñas con hash adecuado y cierre efectivo de sesión. El registro público crea clientes. Obtené identidad y permisos de la sesión validada en servidor.
+- B: exigí rol admin en cada operación administrativa y sesión para publicar reseñas. Mostrá texto libre como texto. Validá imágenes en servidor si hay carga de archivos.
+- C: validá cantidades, stock y cupón. Recalculá importes en servidor con precios persistidos. Asociá la orden al cliente autenticado y conservá la dirección de compra.
+- C: verificá con la pasarela la confirmación, orden, importe y moneda en servidor. El retorno del navegador no acredita pago. Procesá confirmaciones repetidas sin duplicar efectos.
+- A y C: restringí listados y lectura individual al propietario, salvo acceso administrativo autorizado. Mantené secretos, datos personales e informes privados fuera de Git y logs.
+
+## Verificación y reparación
+
+- Ejecutá pruebas HTTP con servidor y datos aislados. Cubrí el éxito y el rechazo relevante, comprobando que el rechazo no produzca cambios indebidos. Verificá en navegador el recorrido afectado.
+- Informá ID, comando o pasos, resultado y pendientes. Distinguí simulaciones de servicios reales. No vuelques el DOM ni logs completos al agente.
+- Antes de entregar, recorré los diez casos de docs/SPEC.md. El CI inicial solo verifica estructura. En la hora de reparación, reproducí el fallo, agregá una regresión, corregí y repetí los casos relacionados. No desactives controles ni pruebas.
