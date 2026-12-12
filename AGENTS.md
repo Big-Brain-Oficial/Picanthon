@@ -33,3 +33,10 @@ Cada responsable implementa interfaz, lógica y pruebas de su dominio. Las rutas
 - Ejecutá pruebas HTTP con servidor y datos aislados. Cubrí el éxito y el rechazo relevante, comprobando que el rechazo no produzca cambios indebidos. Verificá en navegador el recorrido afectado.
 - Informá ID, comando o pasos, resultado y pendientes. Distinguí simulaciones de servicios reales. No vuelques el DOM ni logs completos al agente.
 - Antes de entregar, recorré los diez casos de docs/SPEC.md. El CI inicial solo verifica estructura. En la hora de reparación, reproducí el fallo, agregá una regresión, corregí y repetí los casos relacionados. No desactives controles ni pruebas.
+
+## Obligatorio en cada cambio
+
+1. Antes de subir, revisá el diff y ejecutá las comprobaciones de .github/workflows/ci.yml y las pruebas del cambio. Si falla algo, corregí y repetí.
+2. Con las pruebas en verde, hacé commit solo de tu trabajo y push a tu rama sin esperar otro pedido. Abrí o actualizá el PR. No fuerces el push.
+3. Esperá el resultado de GitHub Actions para ese commit. Si falla, corregí y volvé a subir. No integres ni despliegues con controles pendientes o fallidos.
+4. Informá el commit, enlace al CI y pruebas omitidas. Si hay despliegue configurado, verificá su resultado y el recorrido afectado. Si falta acceso, informá el bloqueo.
