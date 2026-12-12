@@ -102,9 +102,7 @@ else:
 
 # --- Identidad -------------------------------------------------------------
 
-# PENDIENTE: activar junto con la primera migración de accounts.User (PR de R1).
-# No ejecutar migrate antes de eso.
-# AUTH_USER_MODEL = "accounts.User"
+AUTH_USER_MODEL = "accounts.User"
 
 LOGIN_URL = "/accounts/login/"
 LOGIN_REDIRECT_URL = "/"

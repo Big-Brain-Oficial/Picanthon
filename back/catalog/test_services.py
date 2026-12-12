@@ -1,0 +1,114 @@
+import io
+import shutil
+import tempfile
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, transaction
+from django.test import TestCase, override_settings
+from PIL import Image
+
+from catalog.models import MAX_IMAGE_BYTES, Product, Review
+
+MEDIA_ROOT = tempfile.mkdtemp(prefix="picanton-test-media-")
+
+
+def image_bytes(fmt="PNG", size=(10, 10)):
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (200, 100, 50)).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+def upload(name="photo.png", content=None, content_type="image/png"):
+    return SimpleUploadedFile(name, content if content is not None else image_bytes(), content_type)
+
+
+def make_product(**overrides):
+    data = {"name": "Mate", "price": Decimal("100.00"), "stock": 5, "image": upload()}
+    data.update(overrides)
+    product = Product(**data)
+    product.full_clean()
+    product.save()
+    return product
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class ProductTests(TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(MEDIA_ROOT, ignore_errors=True)
+
+    def test_valid_product_is_saved_with_random_image_name(self):
+        product = make_product(image=upload(name="../../etc/passwd.png"))
+        self.assertTrue(product.image.name.startswith("products/"))
+        self.assertNotIn("passwd", product.image.name)
+        self.assertNotIn("..", product.image.name)
+
+    def test_price_must_be_positive_in_database(self):
+        product = make_product()
+        for bad_price in (Decimal("0"), Decimal("-1")):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                Product.objects.filter(pk=product.pk).update(price=bad_price)
+        product.refresh_from_db()
+        self.assertEqual(product.price, Decimal("100.00"))
+
+    def test_stock_cannot_be_negative_in_database(self):
+        product = make_product()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Product.objects.filter(pk=product.pk).update(stock=-1)
+
+    def test_validation_rejects_bad_price_and_stock(self):
+        for field, value in (("price", Decimal("0.00")), ("stock", -1)):
+            with self.assertRaises(ValidationError):
+                make_product(**{field: value})
+        self.assertEqual(Product.objects.count(), 0)
+
+    def test_rejects_svg_and_html_disguised_as_images(self):
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+        cases = [
+            upload("logo.svg", svg, "image/svg+xml"),
+            upload("logo.png", svg, "image/png"),
+            upload("page.png", b"<html><script>alert(1)</script></html>", "image/png"),
+        ]
+        for bad in cases:
+            with self.assertRaises(ValidationError):
+                make_product(image=bad)
+        self.assertEqual(Product.objects.count(), 0)
+
+    def test_rejects_disallowed_real_image_format(self):
+        with self.assertRaises(ValidationError):
+            make_product(image=upload("anim.gif", image_bytes("GIF"), "image/gif"))
+
+    def test_rejects_oversized_image(self):
+        big = image_bytes() + b"\0" * (MAX_IMAGE_BYTES + 1)
+        with self.assertRaises(ValidationError):
+            make_product(image=upload("big.png", big))
+
+    def test_accepts_jpeg_and_webp(self):
+        make_product(name="A", image=upload("a.jpg", image_bytes("JPEG"), "image/jpeg"))
+        make_product(name="B", image=upload("b.webp", image_bytes("WEBP"), "image/webp"))
+        self.assertEqual(Product.objects.count(), 2)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class ReviewTests(TestCase):
+    def setUp(self):
+        self.product = make_product()
+        self.user = get_user_model().objects.create_user(email="r@example.com", password="x")
+
+    def test_review_keeps_text_verbatim(self):
+        text = "<script>alert('x')</script> great!"
+        review = Review(product=self.product, user=self.user, text=text)
+        review.full_clean()
+        review.save()
+        self.assertEqual(Review.objects.get().text, text)
+
+    def test_blank_review_rejected(self):
+        with self.assertRaises(ValidationError):
+            Review(product=self.product, user=self.user, text="   ").full_clean()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Review.objects.create(product=self.product, user=self.user, text="   ")
+        self.assertEqual(Review.objects.count(), 0)
