@@ -378,4 +378,9 @@ class WebConcurrencyTests(TransactionTestCase):
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(register, range(8)))
         winner = User.objects.get(email=email)
-        self.assertCountEqual(results, [(302, str(winner.pk))] + [(200, None)] * 7)
+        # One winner, never a 500. Losers get the form error (200) or, when the
+        # per-process password-hashing cap is full, an immediate 429.
+        self.assertEqual(results.count((302, str(winner.pk))), 1)
+        losers = [result for result in results if result != (302, str(winner.pk))]
+        self.assertEqual(len(losers), 7)
+        self.assertTrue(all(result in ((200, None), (429, None)) for result in losers), results)

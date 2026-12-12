@@ -1,8 +1,9 @@
-"""Controles compartidos. R2 aplica login_rate_limit a la vista de login."""
+"""Controles compartidos: límites de intentos, login y cookie de dispositivo."""
 
 import hashlib
 import ipaddress
 import logging
+import threading
 from functools import wraps
 
 from django.conf import settings
@@ -27,10 +28,24 @@ def client_ip(request):
     if settings.BEHIND_PROXY:
         forwarded = request.META.get("HTTP_X_REAL_IP", "").rpartition(",")[2].strip()
         try:
-            return str(ipaddress.ip_address(forwarded))
+            return _client_key(ipaddress.ip_address(forwarded))
         except ValueError:
             pass
-    return request.META.get("REMOTE_ADDR", "")
+    remote = request.META.get("REMOTE_ADDR", "")
+    try:
+        return _client_key(ipaddress.ip_address(remote))
+    except ValueError:
+        return remote
+
+
+def _client_key(address):
+    """IPv6 se agrupa por /64: una conexión recibe el bloque entero y rotar
+    direcciones dentro de él no puede estrenar contadores."""
+    if address.version == 6:
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
 
 
 def _key(scope, value, window=WINDOW_SECONDS):
@@ -70,6 +85,65 @@ def _too_many_requests(request, retry_after=WINDOW_SECONDS):
     return response
 
 
+# --- Procesamiento de contraseñas ------------------------------------------
+# PBKDF2 cuesta más de un segundo de CPU por intento. Un tope por proceso evita
+# que una ráfaga de logins o registros deje sin hilos al resto del sitio (#5-#7).
+_AUTH_SLOTS = threading.BoundedSemaphore(settings.AUTH_HASH_CONCURRENCY)
+
+
+def limit_auth_concurrency(view):
+    """Responde 429 al instante si ya hay demasiados POST procesando contraseñas."""
+
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if request.method != "POST":
+            return view(request, *args, **kwargs)
+        if not _AUTH_SLOTS.acquire(blocking=False):
+            logger.warning("Autenticación saturada: POST rechazado")
+            return _too_many_requests(request, retry_after=5)
+        try:
+            return view(request, *args, **kwargs)
+        finally:
+            _AUTH_SLOTS.release()
+
+    return wrapper
+
+
+# --- Cookie de dispositivo (OWASP: device cookies) -------------------------
+# Tras un login correcto, el navegador recibe una cookie firmada con las cuentas
+# que ya entraron desde ahí. Esos intentos no quedan bloqueados por fallos ajenos:
+# conocer el email no alcanza para dejar al admin afuera, ni desde su misma red.
+DEVICE_COOKIE = "device_trust"
+DEVICE_SALT = "config.security.device-trust"
+DEVICE_MAX_AGE = 30 * 24 * 60 * 60
+MAX_TRUSTED_ACCOUNTS = 5
+
+
+def _account_digest(account):
+    return hashlib.sha256(account.encode()).hexdigest()[:32]
+
+
+def _trusted_digests(request):
+    raw = request.get_signed_cookie(
+        DEVICE_COOKIE, default="", salt=DEVICE_SALT, max_age=DEVICE_MAX_AGE
+    )
+    return [digest for digest in raw.split(",") if digest][:MAX_TRUSTED_ACCOUNTS]
+
+
+def _remember_device(response, request, account):
+    digest = _account_digest(account)
+    others = [d for d in _trusted_digests(request) if d != digest]
+    response.set_signed_cookie(
+        DEVICE_COOKIE,
+        ",".join([digest] + others[: MAX_TRUSTED_ACCOUNTS - 1]),
+        salt=DEVICE_SALT,
+        max_age=DEVICE_MAX_AGE,
+        secure=settings.SESSION_COOKIE_SECURE,
+        httponly=True,
+        samesite="Lax",
+    )
+
+
 @receiver(user_logged_in)
 def _remember_login(sender, request, user, **kwargs):
     """Marca la solicitud que acertó la contraseña. Tener sesión abierta no alcanza."""
@@ -86,23 +160,38 @@ def login_rate_limit_for(surface):
     La cuenta se lee de `username` (AuthenticationForm) y de `email`. Se cuentan
     ambos campos para que agregar uno falso no esquive el límite. Un ingreso correcto
     no suma a la IP y limpia el contador de esa IP+cuenta.
+
+    Un navegador con cookie de dispositivo para todas las cuentas enviadas no queda
+    bloqueado por fallos ajenos. Los POST que llegan a la vista pasan por el tope de
+    contraseñas procesándose a la vez.
     """
+    if not surface:
+        raise ValueError("login_rate_limit_for requiere una superficie")
     ip_scope = f"login:{surface}:ip"
     account_scope = f"login:{surface}:account"
 
     def decorator(view):
+        guarded = limit_auth_concurrency(view)
+
         @wraps(view)
         def wrapper(request, *args, **kwargs):
             if request.method != "POST":
                 return view(request, *args, **kwargs)
             ip = client_ip(request)
-            # Se cuenta antes de autenticar: una ráfaga simultánea no pasa el límite.
-            blocked = _hit(ip_scope, ip) > settings.LOGIN_RATE_LIMIT_IP
             attempts = {}
             for field in ("username", "email"):
                 account = request.POST.get(field, "").strip().lower()
                 if account:
                     attempts[f"{field}|{ip}|{account}"] = account
+            trusted = set(_trusted_digests(request))
+            if attempts and all(_account_digest(a) in trusted for a in attempts.values()):
+                response = guarded(request, *args, **kwargs)
+                user = getattr(request, "login_user", None)
+                if user is not None:
+                    _remember_device(response, request, user.get_username().lower())
+                return response
+            # Se cuenta antes de autenticar: una ráfaga simultánea no pasa el límite.
+            blocked = _hit(ip_scope, ip) > settings.LOGIN_RATE_LIMIT_IP
             for value in attempts:
                 hits = _hit(account_scope, value)
                 blocked = blocked or hits > settings.LOGIN_RATE_LIMIT_ACCOUNT
@@ -112,13 +201,14 @@ def login_rate_limit_for(surface):
                     "Login %s bloqueado por límite de intentos. IP %s", surface, ip
                 )
                 return _too_many_requests(request)
-            response = view(request, *args, **kwargs)
+            response = guarded(request, *args, **kwargs)
             user = getattr(request, "login_user", None)
             if user is not None:
                 _forgive(ip_scope, ip)
                 for value, account in attempts.items():
                     if account == user.get_username().lower():
                         cache.delete(_key(account_scope, value))
+                _remember_device(response, request, user.get_username().lower())
             return response
 
         return wrapper

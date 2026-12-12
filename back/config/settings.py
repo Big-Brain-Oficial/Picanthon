@@ -123,6 +123,8 @@ AUTH_PASSWORD_VALIDATORS = [
 # Intentos de login por minuto. Ver config.security.login_rate_limit.
 LOGIN_RATE_LIMIT_ACCOUNT = 5
 LOGIN_RATE_LIMIT_IP = 30
+# POST procesando contraseñas a la vez por proceso (PBKDF2, >1 s de CPU cada uno).
+AUTH_HASH_CONCURRENCY = 2
 
 # Otras acciones por POST: (intentos, ventana en segundos), por IP y por usuario.
 RATE_LIMITS = {

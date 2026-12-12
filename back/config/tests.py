@@ -8,6 +8,7 @@ from django.core.cache import cache
 from django.http import HttpResponse
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 
+from config import security
 from config.security import client_ip, login_rate_limit, login_rate_limit_for
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
@@ -139,7 +140,7 @@ class LoginRateLimitTests(SimpleTestCase):
         cases = {
             "1.1.1.1, 2.2.2.2": "2.2.2.2",
             " 3.3.3.3 ": "3.3.3.3",
-            "2001:DB8::1": "2001:db8::1",
+            "2001:DB8::1": "2001:db8::/64",
             "basura": "127.0.0.1",
             "1.1.1.1, basura": "127.0.0.1",
             "1.1.1.1,": "127.0.0.1",
@@ -286,3 +287,89 @@ class ForbiddenPatternTests(SimpleTestCase):
             )
             self.assertEqual(len(self.scan(root, "*.py", self.PYTHON)), 1)
             self.assertEqual(len(self.scan(root, "*.html", self.HTML)), 3)
+
+
+FAST_HASHER = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+
+@override_settings(
+    CACHES=LOCMEM,
+    BEHIND_PROXY=True,
+    LOGIN_RATE_LIMIT_ACCOUNT=2,
+    LOGIN_RATE_LIMIT_IP=4,
+    PASSWORD_HASHERS=FAST_HASHER,
+)
+class DeviceTrustAndAuthCapTests(TestCase):
+    """The admin gets in during an attack from the same network; hashing is capped."""
+
+    ADMIN = "admin@example.com"
+    PASSWORD = "Admin-Secret-123"
+    IP = "203.0.113.5"
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        get_user_model().objects.create_superuser(email=self.ADMIN, password=self.PASSWORD)
+
+    def client_at(self, ip=IP):
+        return Client(HTTP_X_REAL_IP=ip)
+
+    def admin_login(self, client, password=PASSWORD):
+        return client.post("/admin/login/", {"username": self.ADMIN, "password": password, "next": "/admin/"})
+
+    def test_ipv6_is_grouped_by_64_prefix(self):
+        factory = RequestFactory()
+        first = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:12:1::5"))
+        second = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:12:ffff::9"))
+        other = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:13::1"))
+        self.assertEqual(first, "2001:db8:abcd:12::/64")
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, other)
+        self.assertEqual(client_ip(factory.get("/", HTTP_X_REAL_IP="::ffff:198.51.100.7")), "198.51.100.7")
+
+    def test_trusted_device_logs_in_during_attack_from_same_ip(self):
+        admin_browser = self.client_at()
+        self.assertEqual(self.admin_login(admin_browser).status_code, 302)
+        cookie = admin_browser.cookies[security.DEVICE_COOKIE]
+        self.assertTrue(cookie["httponly"])
+        admin_browser.post("/admin/logout/")
+
+        attacker = self.client_at()
+        codes = [self.admin_login(attacker, password=f"bad{i}").status_code for i in range(6)]
+        self.assertEqual(codes[-1], 429)
+        # Brute force stays blocked for the attacker, even with the right password.
+        self.assertEqual(self.admin_login(attacker).status_code, 429)
+        # The admin's own browser still gets in.
+        self.assertEqual(self.admin_login(admin_browser).status_code, 302)
+
+    def test_forged_device_cookie_is_ignored(self):
+        attacker = self.client_at()
+        attacker.cookies[security.DEVICE_COOKIE] = "forged"
+        codes = [self.admin_login(attacker, password=f"bad{i}").status_code for i in range(3)]
+        self.assertEqual(codes, [200, 200, 429])
+
+    def test_cookie_for_other_account_does_not_bypass(self):
+        customer = get_user_model().objects.create_user(email="c@example.com", password="Cust-Secret-123")
+        browser = self.client_at()
+        self.assertEqual(
+            browser.post("/accounts/login/", {"username": customer.email, "password": "Cust-Secret-123"}).status_code,
+            302,
+        )
+        browser.post("/accounts/logout/")
+        codes = [self.admin_login(browser, password=f"bad{i}").status_code for i in range(3)]
+        self.assertEqual(codes[-1], 429)
+
+    def test_password_hashing_is_capped_per_process(self):
+        slots = [security._AUTH_SLOTS.acquire(blocking=False) for _ in range(settings.AUTH_HASH_CONCURRENCY)]
+        self.assertTrue(all(slots))
+        try:
+            self.assertEqual(self.admin_login(self.client_at()).status_code, 429)
+            register = self.client_at().post(
+                "/accounts/register/",
+                {"email": "new@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
+            )
+            self.assertEqual(register.status_code, 429)
+        finally:
+            for _ in slots:
+                security._AUTH_SLOTS.release()
+        self.assertEqual(self.admin_login(self.client_at()).status_code, 302)
