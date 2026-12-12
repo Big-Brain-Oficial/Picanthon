@@ -1,6 +1,7 @@
 import io
 import shutil
 import tempfile
+from unittest.mock import patch
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
@@ -12,7 +13,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from PIL import Image
 
-from catalog.models import MAX_IMAGE_BYTES, Product, Review
+from catalog.models import MAX_IMAGE_BYTES, Product, Review, ReviewQuota
 from catalog.services import publish_review
 from orders.models import Coupon
 
@@ -191,29 +192,35 @@ class PublishReviewTests(TestCase):
         self.product = make_product()
         self.user = get_user_model().objects.create_user(email="r@example.com", password="x")
 
+    def test_failed_insert_does_not_spend_a_slot(self):
+        with patch.object(Review.objects, "create", side_effect=IntegrityError):
+            with self.assertRaises(IntegrityError):
+                publish_review(self.user, self.product, "Texto", client_key="192.0.2.5")
+        self.assertFalse(ReviewQuota.objects.exists())
+
     def test_publishes_trimmed_text(self):
-        review = publish_review(self.user, self.product, "  Muy bueno  ")
+        review = publish_review(self.user, self.product, "  Muy bueno  ", client_key="192.0.2.5")
         self.assertEqual((review.product, review.user, review.text), (self.product, self.user, "Muy bueno"))
 
     def test_second_review_on_same_product_is_rejected(self):
-        publish_review(self.user, self.product, "Primera")
+        publish_review(self.user, self.product, "Primera", client_key="192.0.2.5")
         with self.assertRaises(ValidationError) as ctx:
-            publish_review(self.user, self.product, "Segunda")
+            publish_review(self.user, self.product, "Segunda", client_key="192.0.2.5")
         self.assertEqual(ctx.exception.code, "duplicate_review")
         self.assertEqual(list(Review.objects.values_list("text", flat=True)), ["Primera"])
 
     def test_other_product_or_other_user_is_allowed(self):
-        publish_review(self.user, self.product, "Primera")
-        publish_review(self.user, make_product(name="Termo"), "Otra")
+        publish_review(self.user, self.product, "Primera", client_key="192.0.2.5")
+        publish_review(self.user, make_product(name="Termo"), "Otra", client_key="192.0.2.5")
         other = get_user_model().objects.create_user(email="o@example.com", password="x")
-        publish_review(other, self.product, "De otro")
+        publish_review(other, self.product, "De otro", client_key="192.0.2.5")
         self.assertEqual(Review.objects.count(), 3)
 
     def test_invalid_text_is_rejected(self):
         for text in ("", "   ", None, 123, "x" * 2001, "hola\x00mundo"):
             with self.subTest(text=repr(text)[:20]):
                 with self.assertRaises(ValidationError) as ctx:
-                    publish_review(self.user, self.product, text)
+                    publish_review(self.user, self.product, text, client_key="192.0.2.5")
                 self.assertEqual(ctx.exception.code, "invalid_review")
         self.assertEqual(Review.objects.count(), 0)
 
@@ -221,10 +228,10 @@ class PublishReviewTests(TestCase):
         self.user.is_active = False
         self.user.save()
         with self.assertRaises(PermissionDenied):
-            publish_review(self.user, self.product, "Hola")
+            publish_review(self.user, self.product, "Hola", client_key="192.0.2.5")
         self.assertEqual(Review.objects.count(), 0)
 
     def test_anonymous_user_is_rejected(self):
         with self.assertRaises(PermissionDenied):
-            publish_review(AnonymousUser(), self.product, "Hola")
+            publish_review(AnonymousUser(), self.product, "Hola", client_key="192.0.2.5")
         self.assertEqual(Review.objects.count(), 0)
