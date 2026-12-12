@@ -27,7 +27,7 @@
     <p><a href="{% url 'accounts:login' %}?next={{ request.path|urlencode }}">Ingresá</a> para dejar una reseña.</p>
   {% endif %}
   {% for review in reviews %}
-    <div class="review"><strong>{{ review.user.email }}</strong> <small class="muted">{{ review.created_at|date:"d/m/Y H:i" }}</small><br>{{ review.text }}</div>
+    <div class="review"><strong>{{ review.author_display }}</strong> <small class="muted">{{ review.created_at|date:"d/m/Y H:i" }}</small><br>{{ review.text }}</div>
   {% empty %}
     <p class="muted">Todavía no hay reseñas.</p>
   {% endfor %}

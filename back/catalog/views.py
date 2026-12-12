@@ -6,14 +6,16 @@ from django.views.decorators.http import require_POST, require_safe
 from catalog.forms import ReviewForm
 from catalog.models import Product
 from orders.forms import CartItemForm
-from orders.services import release_expired_orders
+from config.security import rate_limit
+from orders.services import release_expired_orders_throttled
 
 MAX_QUERY_LENGTH = 100
+MAX_REVIEWS_SHOWN = 50
 
 
 @require_safe
 def product_list(request):
-    release_expired_orders()
+    release_expired_orders_throttled()
     query = request.GET.get("q", "").strip()[:MAX_QUERY_LENGTH]
     products = Product.objects.all()
     if query:
@@ -23,11 +25,11 @@ def product_list(request):
 
 @require_safe
 def product_detail(request, pk):
-    release_expired_orders()
+    release_expired_orders_throttled()
     product = get_object_or_404(Product, pk=pk)
     context = {
         "product": product,
-        "reviews": product.reviews.select_related("user"),
+        "reviews": product.reviews.select_related("user")[:MAX_REVIEWS_SHOWN],
         "review_form": ReviewForm(),
         "cart_form": CartItemForm(initial={"product_id": product.pk, "quantity": 1}),
     }
@@ -36,6 +38,7 @@ def product_detail(request, pk):
 
 @login_required
 @require_POST
+@rate_limit("review")
 def add_review(request, pk):
     product = get_object_or_404(Product, pk=pk)
     form = ReviewForm(request.POST)

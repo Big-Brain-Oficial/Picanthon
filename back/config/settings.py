@@ -121,6 +121,17 @@ AUTH_PASSWORD_VALIDATORS = [
 # Intentos de login por minuto. Ver config.security.login_rate_limit.
 LOGIN_RATE_LIMIT_ACCOUNT = 5
 LOGIN_RATE_LIMIT_IP = 30
+# Por cuenta sin importar la IP: frena la fuerza bruta distribuida.
+LOGIN_RATE_LIMIT_ACCOUNT_GLOBAL = 20
+LOGIN_RATE_LIMIT_ACCOUNT_WINDOW = 15 * 60
+
+# Otras acciones por POST: (intentos, ventana en segundos), por IP y por usuario.
+RATE_LIMITS = {
+    "register": (5, 60 * 60),
+    "coupon": (10, 10 * 60),
+    "review": (5, 10 * 60),
+    "checkout": (10, 10 * 60),
+}
 
 # --- Idioma y hora ---------------------------------------------------------
 

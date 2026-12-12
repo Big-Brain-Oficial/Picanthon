@@ -142,5 +142,11 @@ class Review(models.Model):
         if not self.text:
             raise ValidationError({"text": "Review text cannot be empty."})
 
+    @property
+    def author_display(self):
+        """Public pseudonym: never expose the reviewer's email (CWE-359)."""
+        initial = (self.user.email[:1] if self.user_id else "").upper() or "?"
+        return f"Cliente {initial}."
+
     def __str__(self):
         return f"Review {self.pk} on {self.product_id}"

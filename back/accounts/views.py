@@ -7,10 +7,11 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.http import require_http_methods
 
 from accounts.forms import LoginForm, ProfileForm, RegisterForm
-from config.security import login_rate_limit
+from config.security import login_rate_limit, rate_limit
 
 
 @require_http_methods(["GET", "POST"])
+@rate_limit("register")
 def register(request):
     if request.user.is_authenticated:
         return redirect("catalog:product_list")
