@@ -38,6 +38,24 @@ class HeaderTests(SimpleTestCase):
         self.assertEqual(response["X-Frame-Options"], "DENY")
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")
 
+    def assert_permissions_policy(self, response):
+        self.assertEqual(
+            response["Permissions-Policy"],
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        )
+
+    def test_permissions_policy(self):
+        self.assert_permissions_policy(self.client.get("/healthz"))
+        missing = self.client.get("/ruta-inexistente")
+        self.assertEqual(missing.status_code, 404)
+        self.assert_permissions_policy(missing)
+
+    @override_settings(SECURE_SSL_REDIRECT=True)
+    def test_permissions_policy_on_https_redirect(self):
+        response = self.client.get("/otra")
+        self.assertEqual(response.status_code, 301)
+        self.assert_permissions_policy(response)
+
 
 class MediaTests(SimpleTestCase):
     def setUp(self):

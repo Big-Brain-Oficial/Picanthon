@@ -35,6 +35,7 @@ check "CSP" "$headers" "^content-security-policy: .*default-src 'self'"
 check "HSTS" "$headers" '^strict-transport-security: max-age=[1-9]'
 check "frames bloqueados" "$headers" '^x-frame-options: DENY'
 check "nosniff" "$headers" '^x-content-type-options: nosniff'
+check "Permissions-Policy" "$headers" '^permissions-policy: .*camera=\(\)'
 check "cookie CSRF Secure" "$headers" '^set-cookie: csrftoken=.*secure'
 
 check "admin exige sesión" "$(get -I "$url/admin/")" '^location: /admin/login/'
