@@ -16,11 +16,14 @@ def publish_review(user, product, text):
     if user is None or not getattr(user, "is_authenticated", False):
         raise PermissionDenied("Authentication required.")
     cleaned = text.strip() if isinstance(text, str) else ""
-    if not cleaned or len(cleaned) > REVIEW_TEXT_MAX_LENGTH:
+    # NUL is rejected by PostgreSQL text columns: refuse it here instead of a 500.
+    if not cleaned or len(cleaned) > REVIEW_TEXT_MAX_LENGTH or "\x00" in cleaned:
         raise ValidationError("The review must be 1-2000 characters long.", code="invalid_review")
     with transaction.atomic():
         # Serializes two simultaneous posts from the same user (CWE-362).
-        get_user_model().objects.select_for_update().get(pk=user.pk)
+        author = get_user_model().objects.select_for_update().get(pk=user.pk)
+        if not author.is_active:
+            raise PermissionDenied("Inactive account.")
         if Review.objects.filter(user_id=user.pk, product_id=product.pk).exists():
             raise ValidationError("You already reviewed this product.", code="duplicate_review")
         return Review.objects.create(product=product, user_id=user.pk, text=cleaned)

@@ -210,11 +210,18 @@ class PublishReviewTests(TestCase):
         self.assertEqual(Review.objects.count(), 3)
 
     def test_invalid_text_is_rejected(self):
-        for text in ("", "   ", None, 123, "x" * 2001):
+        for text in ("", "   ", None, 123, "x" * 2001, "hola\x00mundo"):
             with self.subTest(text=repr(text)[:20]):
                 with self.assertRaises(ValidationError) as ctx:
                     publish_review(self.user, self.product, text)
                 self.assertEqual(ctx.exception.code, "invalid_review")
+        self.assertEqual(Review.objects.count(), 0)
+
+    def test_inactive_user_is_rejected(self):
+        self.user.is_active = False
+        self.user.save()
+        with self.assertRaises(PermissionDenied):
+            publish_review(self.user, self.product, "Hola")
         self.assertEqual(Review.objects.count(), 0)
 
     def test_anonymous_user_is_rejected(self):

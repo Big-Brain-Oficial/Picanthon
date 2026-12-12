@@ -7,6 +7,7 @@ import hashlib
 import hmac
 from collections import defaultdict
 import logging
+import time
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -172,31 +173,42 @@ def quote_cart(cart, coupon_code=None):
     }
 
 
+CLIENT_WINDOW_SECONDS = ORDER_RESERVATION_MINUTES * 60
+
+
 def _client_units_key(client_key):
+    # The window number is part of the key, so a counter that ever lost its
+    # expiry is simply never read again instead of blocking the client forever.
+    window = int(time.time() // CLIENT_WINDOW_SECONDS)
     digest = hashlib.sha256(client_key.encode("utf-8")).hexdigest()
-    return f"orders:client-units:{digest}"
+    return f"orders:client-units:{window}:{digest}"
 
 
 def _reserve_client_units(client_key, units):
-    """Count ``units`` against the client's quota or raise without counting them."""
+    """Count ``units`` against the client's quota and return the counter key.
+
+    Raises ValidationError, without counting them, when the quota is exceeded.
+    """
     key = _client_units_key(client_key)
-    cache.add(key, 0, timeout=ORDER_RESERVATION_MINUTES * 60)
+    cache.add(key, 0, timeout=2 * CLIENT_WINDOW_SECONDS)
     try:
         total = cache.incr(key, units)
-    except ValueError:  # The window expired between add and incr.
-        cache.set(key, units, timeout=ORDER_RESERVATION_MINUTES * 60)
+    except ValueError:  # Evicted between add and incr.
+        cache.set(key, units, timeout=2 * CLIENT_WINDOW_SECONDS)
         total = units
     if total > MAX_PENDING_UNITS_PER_CLIENT:
-        _release_client_units(client_key, units)
+        _release_client_units(key, units)
         raise ValidationError(
             "Too many unpaid items were reserved from this connection.",
             code="too_many_pending_client_units",
         )
+    return key
 
 
-def _release_client_units(client_key, units):
+def _release_client_units(key, units):
+    """Give back units to the same window they were counted in."""
     try:
-        cache.decr(_client_units_key(client_key), units)
+        cache.decr(key, units)
     except ValueError:  # Already expired: nothing left to give back.
         pass
 
@@ -215,13 +227,12 @@ def create_order_from_cart(user, cart, coupon_code=None, *, client_key=None):
         raise ValidationError("Your cart is empty.", code="empty_cart")
 
     units = sum(normalized.values())
-    if client_key:
-        _reserve_client_units(client_key, units)
+    quota_key = _reserve_client_units(client_key, units) if client_key else None
     try:
         return _create_order(user, normalized, coupon_code)
     except BaseException:
-        if client_key:
-            _release_client_units(client_key, units)
+        if quota_key:
+            _release_client_units(quota_key, units)
         raise
 
 
