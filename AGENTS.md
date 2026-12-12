@@ -1,5 +1,6 @@
 # Reglas del equipo
 
+- Implementá solo funcionalidades web exigidas por la consigna. Si una tarea agrega una función sin requisito explícito, omitila y señalá la duda al equipo.
 - Leé docs/SPEC.md y la tarea. No inventes requisitos ni dependas del historial del chat.
 - A interfaz, B API y persistencia, C lógica e integración. Acordar rutas antes de editar.
 - Una tarea por rama y PR. Coordiná cambios de contrato, CI y dependencias. Preservá cambios ajenos.
