@@ -1,0 +1,23 @@
+.brand { font-weight: 800; letter-spacing: .02em; }
+.product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.25rem; }
+.product-grid article { margin: 0; display: flex; flex-direction: column; }
+.product-grid img, .product-hero img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: var(--pico-border-radius); }
+.product-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
+@media (max-width: 768px) { .product-hero { grid-template-columns: 1fr; } }
+.price { font-size: 1.4rem; font-weight: 700; }
+.muted { color: var(--pico-muted-color); }
+.inline-form { display: inline-flex; gap: .5rem; align-items: center; margin: 0; }
+.inline-form input[type=number] { width: 5.5rem; margin: 0; }
+.inline-form button { margin: 0; padding: .35rem .8rem; }
+.totals td:last-child, .totals th:last-child { text-align: right; }
+.badge { padding: .15rem .6rem; border-radius: 999px; font-size: .85rem; font-weight: 600; }
+.badge-pending { background: #fff3cd; color: #7a5b00; }
+.badge-paid { background: #d1f2dc; color: #12632f; }
+.badge-cancelled { background: #f1d4d4; color: #7a1f1f; }
+.messages { list-style: none; padding: 0; }
+.messages li { padding: .75rem 1rem; border-radius: var(--pico-border-radius); margin-bottom: .5rem; background: var(--pico-card-background-color); border-left: 4px solid var(--pico-primary); }
+.messages li.error { border-left-color: #c0392b; }
+.messages li.success { border-left-color: #27ae60; }
+.review { border-bottom: 1px solid var(--pico-muted-border-color); padding: .75rem 0; white-space: pre-wrap; }
+nav form { margin: 0; }
+nav form button { margin: 0; padding: .35rem .8rem; }

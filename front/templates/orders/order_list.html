@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Mis pedidos{% endblock %}
+{% block content %}
+<h1>Mis pedidos</h1>
+{% if orders %}
+<table>
+  <thead><tr><th>Pedido</th><th>Fecha</th><th>Total</th><th>Estado</th></tr></thead>
+  <tbody>
+  {% for order in orders %}
+    <tr>
+      <td><a href="{% url 'orders:order_detail' order.pk %}">#{{ order.pk|stringformat:"s"|slice:":8" }}</a></td>
+      <td>{{ order.created_at|date:"d/m/Y H:i" }}</td>
+      <td>$ {{ order.total|floatformat:"2g" }}</td>
+      <td>{% include "orders/_status.html" %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <p>Todavía no hiciste pedidos.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,1 @@
+{% if order.status == "paid" %}<span class="badge badge-paid">Pagado</span>{% elif order.status == "cancelled" %}<span class="badge badge-cancelled">Vencido</span>{% else %}<span class="badge badge-pending">Pendiente de pago</span>{% endif %}

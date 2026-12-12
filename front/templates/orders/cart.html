@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Carrito{% endblock %}
+{% block content %}
+<h1>Carrito</h1>
+{% if quote.items %}
+<figure>
+<table>
+  <thead><tr><th>Producto</th><th>Precio</th><th>Cantidad</th><th>Subtotal</th><th></th></tr></thead>
+  <tbody>
+  {% for item in quote.items %}
+    <tr>
+      <td><a href="{% url 'catalog:product_detail' item.product.pk %}">{{ item.product.name }}</a></td>
+      <td>$ {{ item.unit_price|floatformat:"2g" }}</td>
+      <td>
+        <form method="post" action="{% url 'orders:cart_update' %}" class="inline-form">{% csrf_token %}
+          <input type="hidden" name="product_id" value="{{ item.product.pk }}">
+          <input type="number" name="quantity" value="{{ item.quantity }}" min="1" max="10" aria-label="Cantidad">
+          <button type="submit" class="secondary">Actualizar</button>
+        </form>
+      </td>
+      <td>$ {{ item.line_total|floatformat:"2g" }}</td>
+      <td>
+        <form method="post" action="{% url 'orders:cart_remove' %}" class="inline-form">{% csrf_token %}
+          <input type="hidden" name="product_id" value="{{ item.product.pk }}">
+          <button type="submit" class="outline contrast">Quitar</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</figure>
+<div class="grid">
+  <form method="post" action="{% url 'orders:cart_coupon' %}">{% csrf_token %}
+    <label>Cupón {{ coupon_form.code }}</label>
+    <button type="submit" class="secondary">Aplicar</button>
+    {% if coupon %}<small class="muted">Cupón aplicado: {{ coupon|upper }}. Enviá el campo vacío para quitarlo.</small>{% endif %}
+  </form>
+  <article>
+    <table class="totals">
+      <tr><td>Subtotal</td><td>$ {{ quote.subtotal|floatformat:"2g" }}</td></tr>
+      <tr><td>Descuento</td><td>− $ {{ quote.discount|floatformat:"2g" }}</td></tr>
+      <tr><th>Total</th><th>$ {{ quote.total|floatformat:"2g" }}</th></tr>
+    </table>
+    <a href="{% url 'orders:checkout' %}" role="button">Ir a pagar</a>
+  </article>
+</div>
+{% else %}
+  <p>Tu carrito está vacío. <a href="{% url 'catalog:product_list' %}">Ver catálogo</a></p>
+{% endif %}
+{% endblock %}

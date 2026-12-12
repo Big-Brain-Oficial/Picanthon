@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Confirmar compra{% endblock %}
+{% block content %}
+<article>
+  <h1>Confirmar compra</h1>
+  <table>
+    <thead><tr><th>Producto</th><th>Cantidad</th><th>Subtotal</th></tr></thead>
+    <tbody>{% for item in quote.items %}<tr><td>{{ item.product.name }}</td><td>{{ item.quantity }}</td><td>$ {{ item.line_total|floatformat:"2g" }}</td></tr>{% endfor %}</tbody>
+  </table>
+  <table class="totals">
+    <tr><td>Subtotal</td><td>$ {{ quote.subtotal|floatformat:"2g" }}</td></tr>
+    <tr><td>Descuento{% if coupon %} ({{ coupon|upper }}){% endif %}</td><td>− $ {{ quote.discount|floatformat:"2g" }}</td></tr>
+    <tr><th>Total</th><th>$ {{ quote.total|floatformat:"2g" }}</th></tr>
+  </table>
+  <h3>Envío a</h3>
+  {% if user.shipping_address %}<p class="review">{{ user.shipping_address }}</p>{% else %}<p>No cargaste una dirección. <a href="{% url 'accounts:profile' %}">Agregala en tu perfil</a>.</p>{% endif %}
+  <form method="post">{% csrf_token %}
+    <button type="submit">Crear pedido</button>
+  </form>
+  <small class="muted">El stock queda reservado 15 minutos hasta que pagues.</small>
+</article>
+{% endblock %}
