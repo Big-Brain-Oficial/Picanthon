@@ -13,10 +13,16 @@ MAX_QUERY_LENGTH = 100
 MAX_REVIEWS_SHOWN = 50
 
 
+def clean_search_query(raw):
+    """Keep printable characters only: PostgreSQL rejects NUL bytes (500 otherwise)."""
+    printable = "".join(char for char in raw[: MAX_QUERY_LENGTH * 4] if char.isprintable())
+    return printable.strip()[:MAX_QUERY_LENGTH]
+
+
 @require_safe
 def product_list(request):
     release_expired_orders_throttled()
-    query = request.GET.get("q", "").strip()[:MAX_QUERY_LENGTH]
+    query = clean_search_query(request.GET.get("q", ""))
     products = Product.objects.all()
     if query:
         products = products.filter(name__icontains=query)

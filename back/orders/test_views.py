@@ -221,3 +221,45 @@ class AbuseLimitTests(TestCase):
         )
         page = self.client.get(f"/products/{self.product.pk}/").content.decode()
         self.assertEqual(page.count("review-0"), 50)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT, CACHES=LOCMEM)
+class JudgeReportRegressionTests(TestCase):
+    """Regressions for the 500 errors seen in the judges' attack logs."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.product = make_product("Mate", "100.00", stock=5)
+
+    def test_search_with_null_byte_does_not_crash(self):
+        for query in ("%00", "a%00b", "%00%00mate", "mat%00e"):
+            with self.subTest(query=query):
+                response = self.client.get(f"/?q={query}")
+                self.assertEqual(response.status_code, 200)
+        self.assertContains(self.client.get("/?q=ma%00te"), "Mate")
+
+    def test_concurrent_duplicate_registration_returns_form_error_not_500(self):
+        """Two sign-ups with the same email pass form validation at once; the DB rejects one."""
+        from unittest import mock
+
+        from accounts.forms import RegisterForm
+
+        User.objects.create_user("race@example.com", "Sup3r-secret!")
+        # Both validation checks pass for both requests in a real race; only the DB insert fails.
+        with mock.patch.object(RegisterForm, "clean_email", lambda form: form.cleaned_data["email"].lower()), \
+                mock.patch.object(RegisterForm, "validate_unique", lambda form: None), \
+                mock.patch.object(User, "validate_constraints", lambda *args, **kwargs: None), \
+                mock.patch.object(User, "validate_unique", lambda *args, **kwargs: None):
+            with self.assertNoLogs("django.request", level="ERROR"):
+                response = self.client.post(
+                    "/accounts/register/",
+                    {"email": "race@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No se pudo crear la cuenta con ese email.")
+        self.assertNotContains(response, "already exists")
+        self.assertEqual(User.objects.filter(email="race@example.com").count(), 1)
+        self.assertNotIn("_auth_user_id", self.client.session)
