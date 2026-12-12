@@ -1,22 +1,33 @@
 {% extends "base.html" %}
 {% block title %}Catálogo{% endblock %}
 {% block content %}
-<h1>Catálogo</h1>
-<form method="get" role="search">
-  <input type="search" name="q" value="{{ query }}" placeholder="Buscar productos" maxlength="100" aria-label="Buscar">
-  <button type="submit">Buscar</button>
-</form>
-{% if query %}<p class="muted">Resultados para «{{ query }}»: {{ products|length }}</p>{% endif %}
+<section class="hero">
+  <span class="hero-badge">🔥 Sabores con carácter</span>
+  <h1>Todo lo que te gusta, con un toque picante</h1>
+  <p>Mates, termos, dulces y más. Elegí, armá tu carrito y pagá en segundos.</p>
+  <form method="get" role="search" class="hero-search">
+    <input type="search" name="q" value="{{ query }}" placeholder="Buscar productos" maxlength="100" aria-label="Buscar">
+    <button type="submit">Buscar</button>
+  </form>
+</section>
+<div class="section-title">
+  <h2>{% if query %}Resultados para «{{ query }}»{% else %}Productos{% endif %}</h2>
+  <small class="muted">{{ products|length }} producto{{ products|length|pluralize }}</small>
+</div>
 <div class="product-grid">
   {% for product in products %}
-    <article>
-      <a href="{% url 'catalog:product_detail' product.pk %}"><img src="{{ product.image.url }}" alt="{{ product.name }}" loading="lazy"></a>
-      <h3><a href="{% url 'catalog:product_detail' product.pk %}">{{ product.name }}</a></h3>
-      <p class="price">$ {{ product.price|floatformat:"2g" }}</p>
-      <p class="muted">{% if product.stock %}Stock: {{ product.stock }}{% else %}Sin stock{% endif %}</p>
+    <article class="product-card">
+      <a href="{% url 'catalog:product_detail' product.pk %}" class="thumb">
+        <img src="{{ product.image.url }}" alt="{{ product.name }}" loading="lazy">
+        <span class="stock-tag">{% include "catalog/_stock.html" %}</span>
+      </a>
+      <div class="body">
+        <h3><a href="{% url 'catalog:product_detail' product.pk %}">{{ product.name }}</a></h3>
+        <p class="price">$ {{ product.price|floatformat:"2g" }}</p>
+      </div>
     </article>
   {% empty %}
-    <p>No encontramos productos.</p>
+    <div class="empty"><div class="big">🔎</div><p>No encontramos productos{% if query %} para «{{ query }}»{% endif %}.</p><a href="{% url 'catalog:product_list' %}">Ver todo el catálogo</a></div>
   {% endfor %}
 </div>
 {% endblock %}

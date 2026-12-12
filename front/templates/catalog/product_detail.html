@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ product.name }}{% endblock %}
 {% block content %}
+<p class="breadcrumb"><a href="{% url 'catalog:product_list' %}">Catálogo</a> / {{ product.name }}</p>
 <section class="product-hero">
   <img src="{{ product.image.url }}" alt="{{ product.name }}">
   <div>
@@ -8,28 +9,34 @@
     <p class="price">$ {{ product.price|floatformat:"2g" }}</p>
     <p>{% if product.stock %}Stock disponible: <strong>{{ product.stock }}</strong>{% else %}<strong>Sin stock</strong>{% endif %}</p>
     {% if product.stock %}
-      <form method="post" action="{% url 'orders:cart_add' %}">{% csrf_token %}
-        {{ cart_form.product_id }}
-        <label>Cantidad {{ cart_form.quantity }}</label>
-        <button type="submit">Agregar al carrito</button>
-      </form>
+      <div class="buy-box">
+        <form method="post" action="{% url 'orders:cart_add' %}">{% csrf_token %}
+          {{ cart_form.product_id }}
+          <label>Cantidad {{ cart_form.quantity }}</label>
+          <button type="submit">🛒 Agregar al carrito</button>
+        </form>
+      </div>
     {% endif %}
   </div>
 </section>
 <section>
   <h2>Reseñas</h2>
   {% if user.is_authenticated %}
-    <form method="post" action="{% url 'catalog:add_review' product.pk %}">{% csrf_token %}
-      {{ review_form.as_div }}
-      <button type="submit">Publicar reseña</button>
-    </form>
+    <div class="panel">
+      <form method="post" action="{% url 'catalog:add_review' product.pk %}">{% csrf_token %}
+        {{ review_form.as_div }}
+        <button type="submit">Publicar reseña</button>
+      </form>
+    </div>
   {% else %}
     <p><a href="{% url 'accounts:login' %}?next={{ request.path|urlencode }}">Ingresá</a> para dejar una reseña.</p>
   {% endif %}
+  <div class="reviews">
   {% for review in reviews %}
-    <div class="review"><strong>{{ review.author_display }}</strong> <small class="muted">{{ review.created_at|date:"d/m/Y H:i" }}</small><br>{{ review.text }}</div>
+    <div class="review"><div class="review-head"><span class="avatar">{{ review.author_display|slice:"8:9" }}</span><strong>{{ review.author_display }}</strong> <small class="muted">{{ review.created_at|date:"d/m/Y H:i" }}</small></div>{{ review.text }}</div>
   {% empty %}
-    <p class="muted">Todavía no hay reseñas.</p>
+    <p class="muted">Todavía no hay reseñas. ¡Sé el primero!</p>
   {% endfor %}
+  </div>
 </section>
 {% endblock %}

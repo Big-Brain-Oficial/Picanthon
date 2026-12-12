@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand
 from django.db import transaction
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from catalog.models import Product
 from orders.models import Coupon, normalize_coupon_code
@@ -28,12 +28,37 @@ SEED_PRODUCTS = [
 
 
 def _placeholder_png(name, color):
-    image = Image.new("RGB", (480, 480), color)
+    """Product card art: diagonal gradient, soft circles and the product name."""
+    size = 640
+    dark = tuple(max(0, int(c * 0.55)) for c in color)
+    light = tuple(min(255, int(c + (255 - c) * 0.35)) for c in color)
+    image = Image.new("RGB", (size, size), color)
+    pixels = image.load()
+    for y in range(size):
+        for x in range(size):
+            t = (x + y) / (2 * size)
+            pixels[x, y] = tuple(int(light[i] * (1 - t) + dark[i] * t) for i in range(3))
+    overlay = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    shapes = ImageDraw.Draw(overlay)
+    shapes.ellipse((size * 0.55, -size * 0.15, size * 1.25, size * 0.55), fill=(255, 255, 255, 38))
+    shapes.ellipse((-size * 0.3, size * 0.6, size * 0.45, size * 1.35), fill=(255, 255, 255, 26))
+    image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
     draw = ImageDraw.Draw(image)
-    draw.rectangle((24, 400, 456, 456), fill=(255, 255, 255))
-    draw.text((36, 418), name, fill=(20, 20, 20))
+    font = ImageFont.load_default(size=52)
+    words, lines = name.split(), [""]
+    for word in words:
+        candidate = f"{lines[-1]} {word}".strip()
+        if draw.textlength(candidate, font=font) > size * 0.8 and lines[-1]:
+            lines.append(word)
+        else:
+            lines[-1] = candidate
+    y = size - 70 - len(lines) * 62
+    for line in lines:
+        draw.text((48, y), line, font=font, fill=(255, 255, 255))
+        y += 62
+    draw.rounded_rectangle((48, 48, 160, 64), radius=8, fill=(255, 255, 255))
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+    image.save(buffer, format="PNG", optimize=True)
     return buffer.getvalue()
 
 
@@ -43,6 +68,13 @@ class Command(BaseCommand):
         "Creates one 10% demo coupon if none exists; its random code is shown once and in the admin."
     )
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--refresh-images",
+            action="store_true",
+            help="Regenerate the artwork of the seeded products (price and stock untouched).",
+        )
+
     def handle(self, *args, **options):
         created = 0
         with transaction.atomic():
@@ -51,7 +83,8 @@ class Command(BaseCommand):
                 if product is None:
                     product = Product(name=name, price=price, stock=stock)
                     created += 1
-                if not product.image or not product.image.storage.exists(product.image.name):
+                missing = not product.image or not product.image.storage.exists(product.image.name)
+                if missing or options.get("refresh_images"):
                     product.image.save(f"{name}.png", ContentFile(_placeholder_png(name, color)), save=False)
                 product.full_clean()
                 product.save()

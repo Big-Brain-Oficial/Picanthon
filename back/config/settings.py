@@ -127,7 +127,7 @@ LOGIN_RATE_LIMIT_ACCOUNT_WINDOW = 15 * 60
 
 # Otras acciones por POST: (intentos, ventana en segundos), por IP y por usuario.
 RATE_LIMITS = {
-    "register": (5, 60 * 60),
+    "register": (10, 60 * 60),
     "coupon": (10, 10 * 60),
     "review": (5, 10 * 60),
     "checkout": (10, 10 * 60),
