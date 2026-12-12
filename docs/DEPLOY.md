@@ -103,4 +103,7 @@ Proyecto `picanthon`, PostgreSQL 17, región us-west-1, plan gratuito. Supabase 
 
 Primera carga de datos: definir `BOOTSTRAP_DATA=1` y las variables `DJANGO_SUPERUSER_*`, desplegar, comprobar los diez productos, volver a `0` y borrar las credenciales.
 
-Comprobación posterior a cada deploy: `sh scripts/check.sh https://bigbrain-picanthon.up.railway.app <sha>`
+Comprobación posterior a cada deploy:
+
+1. En Railway, abrir el servicio, pestaña Deployments, y comprobar que el commit del deployment activo sea el SHA esperado de `main`. `/healthz` ya no lo informa.
+2. `sh scripts/check.sh https://bigbrain-picanthon.up.railway.app`

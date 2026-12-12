@@ -14,10 +14,9 @@ LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"
 
 
 class HealthzTests(SimpleTestCase):
-    @override_settings(APP_VERSION="abc123")
-    def test_reports_version(self):
+    def test_does_not_expose_version(self):
         response = self.client.get("/healthz")
-        self.assertEqual(response.json(), {"status": "ok", "version": "abc123"})
+        self.assertEqual(response.json(), {"status": "ok"})
 
     @override_settings(SECURE_SSL_REDIRECT=True)
     def test_only_healthz_skips_https_redirect(self):

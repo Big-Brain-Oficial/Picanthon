@@ -197,9 +197,7 @@ SECURE_CSP = {
     "form-action": [CSP.SELF],
 }
 
-# --- Versión y logs --------------------------------------------------------
-
-APP_VERSION = os.environ.get("RAILWAY_GIT_COMMIT_SHA", "local")[:12]
+# --- Logs ------------------------------------------------------------------
 
 LOGGING = {
     "version": 1,

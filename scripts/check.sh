@@ -1,10 +1,10 @@
 #!/bin/sh
-# Comprobaciones de solo lectura. Uso: sh scripts/check.sh https://dominio [sha]
+# Comprobaciones de solo lectura. Uso: sh scripts/check.sh https://dominio
+# El commit desplegado no es público: se verifica en Railway (docs/DEPLOY.md).
 set -eu
 
 url="${1:?Falta la URL}"
 url="${url%/}"
-sha="${2:-}"
 fail=0
 
 check() { # nombre, texto, patrón
@@ -18,10 +18,7 @@ check() { # nombre, texto, patrón
 
 get() { curl -sS --max-time 20 "$@"; }
 
-check "healthz responde" "$(get "$url/healthz")" '"status": "ok"'
-if [ -n "$sha" ]; then
-    check "versión $sha" "$(get "$url/healthz")" "\"version\": \"$(printf '%.12s' "$sha")"
-fi
+check "healthz responde sin versión" "$(get "$url/healthz")" '^\{"status": "ok"\}$'
 
 case "$url" in https://*)
     plain="http://${url#https://}"
