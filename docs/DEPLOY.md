@@ -1,0 +1,75 @@
+# Picanthon | Deploy y requisitos del backend
+
+Guía de R3. Qué necesita el código para funcionar desplegado y cómo está configurado Railway. Los contratos y dueños siguen en AGENTS.md.
+
+## R1 · Qué incorporar (rama feat/data)
+
+Python 3.12, Django 6.1 y PostgreSQL. En Django 6 `CheckConstraint` usa `condition=`, no `check=`. Las dependencias las agrega R3: pedirlas, no editar requirements.txt.
+
+### PR 1 · Solo modelos y migraciones
+
+1. `accounts.User` con email único normalizado, `USERNAME_FIELD = "email"`, `REQUIRED_FIELDS = []`, sin `username` y con `shipping_address` de texto. Incluir un manager propio con `create_user` y `create_superuser`: sin él falla la creación del admin en Railway.
+2. `catalog` con `Product` y `Review`. `orders` con `Coupon`, `Order` (id UUID) y `OrderItem`. Campos y restricciones según AGENTS.md.
+3. Las tres migraciones iniciales, generadas con `AUTH_USER_MODEL = "accounts.User"` activo. Nadie ejecuta `migrate` antes. Avisar a R3 cuando exista `User`: agrega esa línea de config/settings.py en la misma rama.
+4. `Product.image` como `ImageField(upload_to="products/")`, con tamaño máximo y solo JPEG, PNG o WebP. Sin SVG.
+
+### PR 2 · Servicios, admin y semilla
+
+5. `seed_products` crea los productos que falten y no modifica los existentes. Las imágenes fuente van livianas en catalog/seed_images/ y se guardan con `product.image.save(...)`. Incluye un cupón del 10 %.
+6. admin.py con productos editables y pedidos de solo lectura.
+7. `quote_cart`, `create_order_from_cart`, `start_payment` y `confirm_payment` con las firmas de AGENTS.md.
+
+### Reglas para que funcione desplegado
+
+- Leer configuración desde `django.conf.settings`. Nunca `os.environ`, rutas locales ni claves en el código.
+- No consultar la base al importar módulos ni en `AppConfig.ready()`.
+- Guardar archivos solo con el storage de Django. El disco del contenedor se borra en cada deploy; persiste únicamente `MEDIA_ROOT`.
+- Llamadas HTTP externas con `timeout=10` y fuera de `transaction.atomic`.
+- Registrar con `logging`, sin emails, direcciones ni claves.
+
+## F06 · Pago
+
+Propuesta: Stripe Checkout en modo test, sin SDK ni webhook. **Pendiente de que la organización la acepte**, porque SPEC indica que la pasarela la define ella.
+
+- `start_payment(order)`: `POST {PAYMENT_SANDBOX_URL}/v1/checkout/sessions` con importe en centavos, `PAYMENT_CURRENCY`, `client_reference_id=order.id` y `success_url={SITE_URL}/orders/<uuid>/?session_id={CHECKOUT_SESSION_ID}`. Devuelve la `url` recibida.
+- `confirm_payment(order_id, payment_ref)`: `GET {PAYMENT_SANDBOX_URL}/v1/checkout/sessions/<id>`. Marca pagada solo si `payment_status` es `paid` y coinciden orden, importe y moneda.
+- R2 llama a `confirm_payment` desde el detalle del pedido cuando recibe `session_id`.
+- Si el cliente cierra el navegador antes de volver, la orden queda pendiente hasta que abra de nuevo esa dirección.
+
+## R2 · Qué necesita de config
+
+- Aplicar `@login_rate_limit` de `config.security` a la vista de login. Plantilla opcional: templates/429.html.
+- La CSP solo admite recursos propios: sin CDN, estilos inline, `style=""` ni scripts inline.
+- Las imágenes se muestran con `{{ product.image.url }}`.
+- `{% static %}` con un archivo inexistente da error 500 en producción. Pico.css va en static/ sin la línea `sourceMappingURL` si no se sube el mapa.
+
+## Desarrollo local
+
+```
+docker run -d --name picanthon-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=picanthon postgres:17
+python -m venv .venv
+pip install -r requirements.txt
+```
+
+Con `DEBUG=True` (PowerShell: `$env:DEBUG = "True"`) el resto de las variables toma valores locales. Lista completa en .env.example.
+
+## Railway
+
+Railway no admite railway.toml en servicios nuevos. La configuración vive en la plataforma:
+
+| Ajuste | Valor |
+|---|---|
+| Origen | rama main, con Wait for CI |
+| Build | Dockerfile |
+| Healthcheck | /healthz |
+| Pre-deploy | `python manage.py migrate --noinput`, recién con accounts.User en main |
+| Arranque | scripts/start.sh, definido en el Dockerfile |
+| Volumen | /data, con `MEDIA_ROOT=/data/media` |
+| Réplicas | 1, por el volumen |
+| Suspensión automática | desactivada |
+
+PostgreSQL y Redis se conectan por red privada con `${{Postgres.DATABASE_URL}}` y `${{Redis.REDIS_URL}}`. Claves solo en el panel de Railway.
+
+Primera carga de datos: definir `BOOTSTRAP_DATA=1` y las variables `DJANGO_SUPERUSER_*`, desplegar, comprobar los diez productos, volver a `0` y borrar las credenciales.
+
+Comprobación posterior a cada deploy: `sh scripts/check.sh https://dominio <sha>`

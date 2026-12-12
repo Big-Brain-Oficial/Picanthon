@@ -11,3 +11,5 @@ test-results/
 .venv/
 __pycache__/
 private/
+media/
+staticfiles/

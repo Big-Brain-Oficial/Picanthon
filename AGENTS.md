@@ -8,7 +8,7 @@ Solo web, Django y PostgreSQL. docs/SPEC.md define los diez recorridos F01–F10
 |---|---|---|
 | R1 datos y negocio · feat/data | accounts, catalog y orders: models.py, migrations/, admin.py, services.py y management/commands/ | Identidad, dirección, productos, reseñas, cupón, pedidos, inventario, pagos y Django Admin |
 | R2 web · feat/web | En las tres apps: views.py, forms.py y urls.py. También orders/cart.py, templates/ y static/ | Todos los recorridos de cliente, integración del admin y errores 404/429/500 |
-| R3 integración · chore/platform | config/, manage.py, esqueleto inicial, dependencias, Dockerfile, railway.toml, gunicorn.conf.py, scripts/, CI, documentación y tests.py de cada app | Entorno, seguridad común, pruebas, merges, Railway y demo |
+| R3 integración · chore/platform | config/, manage.py, esqueleto inicial, dependencias, Dockerfile, gunicorn.conf.py, scripts/, CI, documentación y tests.py de cada app | Entorno, seguridad común, pruebas, merges, Railway y demo |
 
 R3 crea los archivos vacíos una vez y cede la edición a sus dueños. R1 es el único que genera migraciones. R1 y R2 pueden agregar pruebas propias en test_services.py y test_views.py respectivamente. No crear otro repo.
 
@@ -58,8 +58,8 @@ Solo se puede editar lo expresamente asignado. Leer únicamente la tarea, los re
 
 ### R3 · Integración y seguridad
 
-- R3 registra /admin/, accounts.urls bajo /accounts/ y las otras dos apps desde la raíz sin rutas solapadas. Admin de Django con permisos explícitos. R3 mantiene .gitignore, .gitattributes, .env.example, Dockerfile, railway.toml, gunicorn.conf.py, requirements.txt y .github/workflows/. Solo R3 cambia dependencias.
-- Variables de entorno: SECRET_KEY, DEBUG, DATABASE_URL, REDIS_URL, ALLOWED_HOSTS, CSRF_TRUSTED_ORIGINS, PAYMENT_API_KEY, PAYMENT_SANDBOX_URL y PAYMENT_WEBHOOK_SECRET si aplica. R3 configura y R1 consume la configuración de pagos vía settings. Nunca compartir valores en Git. R3 asegura persistencia de imágenes entre despliegues.
+- R3 registra /admin/, accounts.urls bajo /accounts/ y las otras dos apps desde la raíz sin rutas solapadas. Admin de Django con permisos explícitos. R3 mantiene .gitignore, .gitattributes, .env.example, Dockerfile, gunicorn.conf.py, requirements.txt y .github/workflows/. Solo R3 cambia dependencias. Railway no admite railway.toml en servicios nuevos: R3 configura el servicio en la plataforma y lo registra en docs/DEPLOY.md.
+- Variables de entorno: SECRET_KEY, DEBUG, DATABASE_URL, REDIS_URL, ALLOWED_HOSTS, CSRF_TRUSTED_ORIGINS, SITE_URL, MEDIA_ROOT, PAYMENT_API_KEY, PAYMENT_SANDBOX_URL, PAYMENT_CHECKOUT_ORIGIN, PAYMENT_CURRENCY y PAYMENT_WEBHOOK_SECRET si aplica. Lista completa en .env.example. R3 configura y R1 consume la configuración de pagos vía settings. Nunca compartir valores en Git. R3 asegura persistencia de imágenes entre despliegues.
 - Despliegue con DEBUG desactivado, HTTPS, hosts y orígenes explícitos, cookies Secure y sesión HttpOnly, SameSite compatible con el checkout, protección de frames, CSP para recursos locales, validadores de contraseñas y proxy confiable. R3 expone config.security.login_rate_limit como decorador de la vista de login de R2 para los POST por IP y cuenta. Respuesta 429 al superar el límite.
 - Aceptación: instalación reproducible, CI verde, versión desplegada identificable, errores sin trazas y planilla F01–F10 completa. OWASP ASVS, CWE-209, CWE-307, CWE-614, CWE-798 y CWE-1004.
 
