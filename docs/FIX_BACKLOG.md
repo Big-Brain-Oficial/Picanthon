@@ -1,0 +1,42 @@
+# Picanthon | Backlog para la fase de Fix
+
+Rama local `fix/next-phase`, sin push hasta que llegue el informe de los jueces. Cada corrección trae su prueba de regresión. Suite: `python manage.py test` (96 pruebas) y recorrido completo con `python scripts/e2e.py <url>`.
+
+## Listo en la rama (subir cuando se habilite)
+
+| Commit | Qué corrige | Hallazgo / CWE |
+|---|---|---|
+| `test(e2e)` | `scripts/e2e.py`: recorre F01–F10 por HTTP con dos cuentas sintéticas y admin opcional | Verificación |
+| `fix(catalog)` | Las imágenes subidas se vuelven a codificar con Pillow: se eliminan los payloads pegados (políglotas) y el EXIF/GPS | CWE-434, CWE-359 |
+| `fix(security)` | Límite de intentos por IP y por usuario en registro (10/h), cupón (10/10 min), reseñas (5/10 min) y checkout (10/10 min), con 429 | CWE-770, CWE-307, CWE-799 |
+| `fix(security)` | Login también limitado por cuenta sin importar la IP (20/15 min) | CWE-307 |
+| `fix(security)` | Las reseñas muestran "Cliente X." en lugar del email | CWE-359 |
+| `fix(security)` | La ficha muestra como máximo 50 reseñas. El catálogo libera reservas vencidas como mucho cada 30 s | CWE-400 |
+| `feat(web)` | Tema visual local (sin recursos externos ni estilos inline), imágenes de semilla con degradado, `seed_products --refresh-images` | Estética |
+
+## Pendiente: decisiones o verificaciones
+
+| # | Tema | Acción | Dueño |
+|---|---|---|---|
+| 1 | **Contraseña del admin de producción expuesta** en una captura y en el chat | Cambiarla apenas se pueda tocar producción | R3 |
+| 2 | Datos de prueba en producción (cuentas `e2e-…`, reseñas "Reseña e2e…") | Borrarlos desde el admin | R3 |
+| 3 | `X-Real-IP`: el límite de login confía en ese encabezado detrás del proxy | Confirmar que Railway lo sobrescribe siempre. Si no, todos comparten un único límite por IP. El límite por cuenta sin IP ya mitiga la fuerza bruta | R3 |
+| 4 | Sesiones en la base sin limpieza, con duración de 2 semanas | Programar `clearsessions` o pasar a sesiones en Redis, y bajar `SESSION_COOKIE_AGE` | R3 |
+| 5 | `/healthz` expone el SHA del commit | Se mantiene porque `scripts/check.sh` lo usa. Evaluar quitarlo si los jueces lo reportan | R3 |
+| 6 | `/media/` se sirve con `django.views.static.serve`, sin `Cache-Control` | Agregar cabeceras o servirlo desde otro lado. El traversal ya está bloqueado | R3 |
+| 7 | Reseñas sin límite por producto | Opcional: una reseña por usuario y producto (necesita migración) | R1 |
+| 8 | Tope global de unidades reservadas por producto | Opcional si los jueces reportan acaparamiento. Hoy rige el vencimiento de 15 min y los límites por cuenta y por IP | R1 |
+
+## Al desplegar esta rama
+
+1. Correr las pruebas en local y `scripts/e2e.py` contra un servidor local.
+2. Push, PR, CI en verde y merge.
+3. Opcional: `python manage.py seed_products --refresh-images` para regenerar las imágenes de demo. No toca precios ni stock.
+4. `sh scripts/check.sh <url> <sha>` y la planilla F01–F10 en el navegador.
+
+## Durante la hora de Fix (por cada incidencia del informe)
+
+1. Reproducir en local con datos sintéticos (nunca contra producción).
+2. Usar `fp-check` para descartar falsos positivos.
+3. Escribir la regresión que falla, corregir lo mínimo y repetir la suite y el E2E.
+4. Registrar la incidencia en esta tabla.
