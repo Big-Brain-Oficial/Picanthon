@@ -65,6 +65,8 @@ Solo se puede editar lo expresamente asignado. Leer únicamente la tarea, los re
 - Despliegue con DEBUG desactivado, HTTPS, hosts y orígenes explícitos, cookies Secure y sesión HttpOnly, SameSite, protección de frames, CSP para recursos locales, validadores de contraseñas y proxy confiable. R3 expone config.security.login_rate_limit como decorador de la vista de login de R2 para los POST por IP y cuenta. Respuesta 429 al superar el límite.
 - Aceptación: instalación reproducible, CI verde, versión desplegada identificable, errores sin trazas y planilla F01–F10 completa. OWASP ASVS, CWE-209, CWE-307, CWE-614, CWE-798 y CWE-1004.
 
+Reglas por rol y controles OWASP Top 10 en docs/SECURITY.md. Son obligatorias para los tres roles.
+
 ### F06 · Pasarela simulada
 
 La organización indicó que la pasarela puede ser lo más simple posible y sin integrarse con nada. Alcanza con un endpoint propio que verifique y devuelva que se pagó.

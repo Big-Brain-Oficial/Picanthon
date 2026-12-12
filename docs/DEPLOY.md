@@ -83,8 +83,9 @@ Redis se conecta por red privada con `${{Redis.REDIS_URL}}`. Claves solo en el p
 
 Proyecto `picanthon`, PostgreSQL 17, región us-west-1, plan gratuito. Supabase se usa solo como PostgreSQL: sin su Auth, Storage ni API.
 
-- `DATABASE_URL` es la cadena **Session pooler** (puerto 5432) del botón Connect, terminada en `?sslmode=require`. La conexión directa usa IPv6 y el modo transacción (6543) no sirve con las conexiones persistentes de Django.
+- Django entra con el rol `picanthon_app`, nunca con `postgres`. `DATABASE_URL` es la cadena **Session pooler** (puerto 5432) del botón Connect, con usuario `picanthon_app.<ref del proyecto>` y terminada en `?sslmode=require`. La conexión directa usa IPv6 y el modo transacción (6543) no sirve con las conexiones persistentes de Django.
 - El esquema lo crean solo las migraciones de Django. No crear tablas desde el panel.
+- Toda tabla nueva de `public` nace con RLS activo. Detalle en SECURITY.md.
 - La API REST pública no tiene permisos sobre las tablas de `public` que crea Django, y además se desactiva en Integrations, Data API. No volver a otorgar permisos a `anon` ni `authenticated`.
 - El plan gratuito pausa el proyecto tras una semana con poca actividad. Se reanuda desde el panel.
 - Las pruebas y el desarrollo usan PostgreSQL local. Nunca apuntar `manage.py test` a Supabase.

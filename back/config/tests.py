@@ -1,6 +1,8 @@
+import re
 import tempfile
 from pathlib import Path
 
+from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpResponse
 from django.test import RequestFactory, SimpleTestCase, override_settings
@@ -112,3 +114,60 @@ class LoginRateLimitTests(SimpleTestCase):
         self.assertEqual(client_ip(request), "9.9.9.9")
         with override_settings(BEHIND_PROXY=False):
             self.assertEqual(client_ip(request), "127.0.0.1")
+
+    @override_settings(LOGIN_RATE_LIMIT_IP=0)
+    def test_admin_login_is_limited(self):
+        with self.assertLogs("config.security", "WARNING") as logs:
+            response = self.client.post("/admin/login/", {"username": "a@x.com"})
+        self.assertEqual(response.status_code, 429)
+        self.assertNotIn("a@x.com", "".join(logs.output))
+
+
+class ForbiddenPatternTests(SimpleTestCase):
+    """Frena en CI los atajos que abren inyección SQL, XSS, CSRF o ejecución de código."""
+
+    PYTHON = {
+        "SQL crudo: usar el ORM": r"\.raw\(|\.extra\(|\bRawSQL\b|\bcursor\(",
+        "HTML sin escapar": r"\bmark_safe\b|\bSafeString\b",
+        "CSRF desactivado": r"\bcsrf_exempt\b",
+        "ejecución de código": r"\beval\(|\bexec\(|\bos\.system\b|\bsubprocess\b|\bpickle\b",
+        "TLS sin verificar": r"verify\s*=\s*False",
+        "campos sin lista explícita": r"fields\s*=\s*[\"']__all__[\"']",
+    }
+    HTML = {
+        "HTML sin escapar": r"\|\s*safe\b|autoescape\s+off",
+        "script inline": r"<script(?![^>]*\bsrc=)",
+        "evento o estilo inline": r"<[^>]+\s(on[a-z]+|style)\s*=",
+    }
+
+    def scan(self, root, glob, patterns):
+        found = []
+        for path in sorted(root.rglob(glob)):
+            if path.name.startswith("test"):
+                continue
+            for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+                for reason, pattern in patterns.items():
+                    if re.search(pattern, line, re.IGNORECASE):
+                        found.append(f"{path.relative_to(root)}:{number} {reason}")
+        return found
+
+    def test_python(self):
+        for app in ("accounts", "catalog", "orders", "config"):
+            root = settings.BASE_DIR / app
+            self.assertEqual(self.scan(root, "*.py", self.PYTHON), [], app)
+
+    def test_templates(self):
+        root = settings.FRONT_DIR / "templates"
+        self.assertEqual(self.scan(root, "*.html", self.HTML), [])
+
+    def test_scanner_detects_violations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("Product.objects.raw(q)\n", "utf-8")
+            (root / "a.html").write_text(
+                "{{ review.text|safe }}\n<script>x()</script>\n"
+                '<a onclick="x()">\n<script src="/static/a.js"></script>\n',
+                "utf-8",
+            )
+            self.assertEqual(len(self.scan(root, "*.py", self.PYTHON)), 1)
+            self.assertEqual(len(self.scan(root, "*.html", self.HTML)), 3)
