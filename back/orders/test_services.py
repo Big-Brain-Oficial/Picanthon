@@ -1,0 +1,339 @@
+import shutil
+import tempfile
+import threading
+import uuid
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.base import ContentFile
+from django.db import IntegrityError, connection, transaction
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+
+from catalog.models import Product
+from catalog.test_services import image_bytes
+from orders.models import Coupon, Order, OrderItem
+from orders.services import (
+    MAX_PENDING_ORDERS_PER_USER,
+    confirm_payment,
+    create_order_from_cart,
+    quote_cart,
+)
+
+MEDIA_ROOT = tempfile.mkdtemp(prefix="picanton-test-media-")
+User = get_user_model()
+
+
+def make_product(name="Mate", price="100.00", stock=5):
+    product = Product(name=name, price=Decimal(price), stock=stock)
+    product.image.save("p.png", ContentFile(image_bytes()), save=False)
+    product.save()
+    return product
+
+
+def make_buyer(email="buyer@example.com", address="Calle Falsa 123, CABA"):
+    return User.objects.create_user(email=email, password="x", shipping_address=address)
+
+
+def snapshot():
+    """Persisted state that a rejected operation must leave untouched."""
+    return (
+        list(Product.objects.order_by("pk").values_list("pk", "stock", "price")),
+        Order.objects.count(),
+        OrderItem.objects.count(),
+    )
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class QuoteCartTests(TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(MEDIA_ROOT, ignore_errors=True)
+
+    def setUp(self):
+        self.mate = make_product("Mate", "100.00")
+        self.yerba = make_product("Yerba", "33.33")
+        Coupon.objects.create(code="SAVE10", discount_percent=10)
+        Coupon.objects.create(code="OFF", discount_percent=50, active=False)
+
+    def test_totals_come_from_persisted_prices(self):
+        quote = quote_cart({str(self.mate.pk): 2, str(self.yerba.pk): 3})
+        self.assertEqual(quote["subtotal"], Decimal("299.99"))
+        self.assertEqual(quote["discount"], Decimal("0.00"))
+        self.assertEqual(quote["total"], Decimal("299.99"))
+        self.assertEqual([i["line_total"] for i in quote["items"]], [Decimal("200.00"), Decimal("99.99")])
+
+    def test_empty_cart_quotes_zero(self):
+        self.assertEqual(quote_cart({})["total"], Decimal("0"))
+
+    def test_valid_coupon_case_insensitive_and_rounded_half_up(self):
+        quote = quote_cart({str(self.yerba.pk): 1}, coupon_code=" save10 ")
+        # 33.33 * 10% = 3.333 -> 3.33
+        self.assertEqual((quote["discount"], quote["total"]), (Decimal("3.33"), Decimal("30.00")))
+        quote = quote_cart({str(self.mate.pk): 1, str(self.yerba.pk): 1}, coupon_code="SAVE10")
+        # 133.33 * 10% = 13.333 -> 13.33
+        self.assertEqual(quote["discount"], Decimal("13.33"))
+
+    def test_half_cent_rounds_up(self):
+        product = make_product("Cheap", "0.05")
+        quote = quote_cart({str(product.pk): 1}, coupon_code="SAVE10")
+        self.assertEqual(quote["discount"], Decimal("0.01"))  # 0.005 -> 0.01
+
+    def test_invalid_or_inactive_coupon_rejected(self):
+        for code in ("NOPE", "OFF", "x" * 33, 123, "' OR 1=1 --"):
+            with self.subTest(code=code), self.assertRaises(ValidationError) as ctx:
+                quote_cart({str(self.mate.pk): 1}, coupon_code=code)
+            self.assertEqual(ctx.exception.code, "invalid_coupon")
+
+    def test_tampered_carts_rejected(self):
+        pk = str(self.mate.pk)
+        bad_carts = [
+            {pk: 0}, {pk: -1}, {pk: 11}, {pk: 10**9}, {pk: "2"}, {pk: 1.5}, {pk: True}, {pk: None},
+            {"abc": 1}, {"-1": 1}, {"0": 1}, {"07": 1}, {" 7": 1}, {"1e3": 1}, {"999999": 1},
+            ["not", "a", "dict"], {str(i): 1 for i in range(1, 60)},
+        ]
+        for cart in bad_carts:
+            with self.subTest(cart=str(cart)[:40]), self.assertRaises(ValidationError):
+                quote_cart(cart)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class CreateOrderTests(TestCase):
+    def setUp(self):
+        self.mate = make_product("Mate", "100.00", stock=5)
+        self.yerba = make_product("Yerba", "50.00", stock=2)
+        self.buyer = make_buyer()
+        Coupon.objects.create(code="SAVE10", discount_percent=10)
+
+    def test_creates_pending_order_with_snapshots_and_reserves_stock(self):
+        order = create_order_from_cart(
+            self.buyer, {str(self.mate.pk): 2, str(self.yerba.pk): 1}, coupon_code="save10"
+        )
+        self.assertEqual(order.status, Order.Status.PENDING)
+        self.assertIsNone(order.payment_reference)
+        self.assertEqual(order.user, self.buyer)
+        self.assertEqual(order.shipping_address, "Calle Falsa 123, CABA")
+        self.assertEqual(
+            (order.subtotal, order.discount, order.total, order.coupon_code),
+            (Decimal("250.00"), Decimal("25.00"), Decimal("225.00"), "SAVE10"),
+        )
+        items = list(order.items.values_list("product_name", "quantity", "unit_price"))
+        self.assertEqual(items, [("Mate", 2, Decimal("100.00")), ("Yerba", 1, Decimal("50.00"))])
+        self.mate.refresh_from_db()
+        self.yerba.refresh_from_db()
+        self.assertEqual((self.mate.stock, self.yerba.stock), (3, 1))
+
+    def test_order_keeps_historical_price_and_address(self):
+        order = create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        Product.objects.filter(pk=self.mate.pk).update(price=Decimal("999.00"))
+        User.objects.filter(pk=self.buyer.pk).update(shipping_address="Otra 456")
+        order.refresh_from_db()
+        self.assertEqual(order.items.get().unit_price, Decimal("100.00"))
+        self.assertEqual(order.shipping_address, "Calle Falsa 123, CABA")
+
+    def test_deleting_product_keeps_order_history(self):
+        order = create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        self.mate.delete()
+        item = order.items.get()
+        self.assertIsNone(item.product)
+        self.assertEqual(item.product_name, "Mate")
+
+    def test_insufficient_stock_rolls_back_everything(self):
+        before = snapshot()
+        with self.assertRaises(ValidationError) as ctx:
+            create_order_from_cart(self.buyer, {str(self.mate.pk): 1, str(self.yerba.pk): 3})
+        self.assertEqual(ctx.exception.code, "insufficient_stock")
+        self.assertEqual(snapshot(), before)
+
+    def test_invalid_coupon_rolls_back_everything(self):
+        before = snapshot()
+        with self.assertRaises(ValidationError):
+            create_order_from_cart(self.buyer, {str(self.mate.pk): 1}, coupon_code="FAKE")
+        self.assertEqual(snapshot(), before)
+
+    def test_rejections_without_changes(self):
+        cases = [
+            (self.buyer, {}),
+            (self.buyer, {str(self.mate.pk): 0}),
+            (self.buyer, {str(self.mate.pk): 11}),
+            (self.buyer, {"999999": 1}),
+            (make_buyer("noaddr@example.com", address="   "), {str(self.mate.pk): 1}),
+        ]
+        before = snapshot()
+        for user, cart in cases:
+            with self.subTest(cart=cart), self.assertRaises(ValidationError):
+                create_order_from_cart(user, cart)
+        self.assertEqual(snapshot(), before)
+
+    def test_anonymous_and_inactive_users_rejected(self):
+        before = snapshot()
+        with self.assertRaises(PermissionDenied):
+            create_order_from_cart(AnonymousUser(), {str(self.mate.pk): 1})
+        with self.assertRaises(PermissionDenied):
+            create_order_from_cart(None, {str(self.mate.pk): 1})
+        inactive = make_buyer("off@example.com")
+        User.objects.filter(pk=inactive.pk).update(is_active=False)
+        with self.assertRaises(PermissionDenied):
+            create_order_from_cart(inactive, {str(self.mate.pk): 1})
+        self.assertEqual(snapshot(), before)
+
+    def test_pending_orders_per_user_are_capped(self):
+        Product.objects.filter(pk=self.mate.pk).update(stock=100)
+        for _ in range(MAX_PENDING_ORDERS_PER_USER):
+            create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        before = snapshot()
+        with self.assertRaises(ValidationError) as ctx:
+            create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        self.assertEqual(ctx.exception.code, "too_many_pending_orders")
+        self.assertEqual(snapshot(), before)
+
+    def test_database_rejects_inconsistent_orders(self):
+        order = create_order_from_cart(self.buyer, {str(self.mate.pk): 1})
+        bad_updates = [
+            {"total": Decimal("1.00")},
+            {"discount": Decimal("500.00")},
+            {"status": "paid"},  # paid without payment reference
+            {"status": "refunded"},
+            {"payment_reference": "ref-1"},  # pending with a reference
+        ]
+        for update in bad_updates:
+            with self.subTest(update=update), self.assertRaises(IntegrityError), transaction.atomic():
+                Order.objects.filter(pk=order.pk).update(**update)
+        for qty in (0, 11):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                OrderItem.objects.filter(order=order).update(quantity=qty)
+
+
+TEST_CARD = "4242 4242 4242 4242"
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class ConfirmPaymentTests(TestCase):
+    def setUp(self):
+        self.product = make_product("Mate", "100.00", stock=5)
+        self.buyer = make_buyer()
+        self.order = create_order_from_cart(self.buyer, {str(self.product.pk): 2})
+
+    def order_state(self):
+        self.order.refresh_from_db()
+        self.product.refresh_from_db()
+        return (self.order.status, self.order.payment_reference, self.order.paid_at, self.product.stock)
+
+    def test_test_card_pays_order_with_server_reference(self):
+        paid = confirm_payment(self.order.pk, TEST_CARD)
+        self.assertEqual(paid.status, Order.Status.PAID)
+        self.assertRegex(paid.payment_reference, r"^SIM-[0-9a-f]{32}$")
+        self.assertIsNotNone(paid.paid_at)
+        self.assertEqual(paid.total, Decimal("200.00"))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 3)  # reserved at checkout, not again
+
+    def test_card_without_spaces_and_string_order_id_accepted(self):
+        paid = confirm_payment(str(self.order.pk), "4242424242424242")
+        self.assertEqual(paid.status, Order.Status.PAID)
+
+    def test_declined_cards_leave_order_pending(self):
+        before = self.order_state()
+        declined = [
+            "4000 0000 0000 0002", "4242-4242-4242-4242", "4242 4242 4242 424", "42424242424242420",
+            "", "   ", None, 4242424242424242, "４２４２４２４２４２４２４２４２", "4242" * 50,
+        ]
+        for card in declined:
+            with self.subTest(card=str(card)[:20]), self.assertRaises(ValidationError) as ctx:
+                confirm_payment(self.order.pk, card)
+            self.assertEqual(ctx.exception.code, "payment_declined")
+        self.assertEqual(self.order_state(), before)
+
+    def test_repeated_confirmation_is_idempotent(self):
+        first = confirm_payment(self.order.pk, TEST_CARD)
+        state = self.order_state()
+        second = confirm_payment(self.order.pk, TEST_CARD)
+        third = confirm_payment(self.order.pk, "0000")  # already paid: same answer, no change
+        self.assertEqual(second.payment_reference, first.payment_reference)
+        self.assertEqual(third.payment_reference, first.payment_reference)
+        self.assertEqual(self.order_state(), state)
+
+    def test_foreign_or_unknown_order_looks_missing(self):
+        intruder = make_buyer("intruder@example.com")
+        before = self.order_state()
+        for order_id, user in (
+            (self.order.pk, intruder),
+            (uuid.uuid4(), None),
+            ("not-a-uuid", None),
+            (None, None),
+            ("1 OR 1=1", None),
+        ):
+            with self.subTest(order_id=order_id), self.assertRaises(Order.DoesNotExist):
+                confirm_payment(order_id, TEST_CARD, user=user)
+        self.assertEqual(self.order_state(), before)
+
+    def test_owner_can_pay_with_user_check(self):
+        paid = confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
+        self.assertEqual(paid.status, Order.Status.PAID)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentCheckoutTests(TransactionTestCase):
+    """Two buyers race for the last unit: exactly one order may win (CWE-362)."""
+
+    def test_last_unit_sold_once(self):
+        product = make_product("Last one", "10.00", stock=1)
+        buyers = [make_buyer(f"racer{i}@example.com") for i in range(4)]
+        barrier = threading.Barrier(len(buyers))
+        results = []
+
+        def attempt(user):
+            try:
+                barrier.wait()
+                create_order_from_cart(user, {str(product.pk): 1})
+                results.append("ok")
+            except ValidationError as error:
+                results.append(error.code)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=attempt, args=(b,)) for b in buyers]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        product.refresh_from_db()
+        self.assertEqual(results.count("ok"), 1, results)
+        self.assertEqual(results.count("insufficient_stock"), len(buyers) - 1, results)
+        self.assertEqual(product.stock, 0)
+        self.assertEqual(Order.objects.count(), 1)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentPaymentTests(TransactionTestCase):
+    """Parallel confirmations of the same order produce a single payment."""
+
+    def test_parallel_confirmations_pay_once(self):
+        product = make_product("Pay once", "10.00", stock=3)
+        order = create_order_from_cart(make_buyer(), {str(product.pk): 1})
+        barrier = threading.Barrier(4)
+        references = []
+
+        def attempt():
+            try:
+                barrier.wait()
+                references.append(confirm_payment(order.pk, TEST_CARD).payment_reference)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=attempt) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        order.refresh_from_db()
+        product.refresh_from_db()
+        self.assertEqual(len(references), 4)
+        self.assertEqual(set(references), {order.payment_reference})
+        self.assertEqual(product.stock, 2)
