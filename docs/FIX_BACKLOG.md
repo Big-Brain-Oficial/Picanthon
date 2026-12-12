@@ -12,6 +12,7 @@ Rama local `fix/next-phase`, sin push hasta que llegue el informe de los jueces.
 | `fix(security)` | Login también limitado por cuenta sin importar la IP (20/15 min) | CWE-307 |
 | `fix(security)` | Las reseñas muestran "Cliente X." en lugar del email | CWE-359 |
 | `fix(security)` | La ficha muestra como máximo 50 reseñas. El catálogo libera reservas vencidas como mucho cada 30 s | CWE-400 |
+| `fix(web)` | Sin 500 por un registro concurrente con el mismo email, que además dejaba el email en los logs. Sin 500 por un byte nulo en el buscador (`/?q=%00`). Ambos reportados por los jueces | CWE-209, CWE-532, CWE-20 |
 | `feat(web)` | Tema visual local (sin recursos externos ni estilos inline), imágenes de semilla con degradado, `seed_products --refresh-images` | Estética |
 
 ## Pendiente: decisiones o verificaciones
@@ -25,7 +26,7 @@ Rama local `fix/next-phase`, sin push hasta que llegue el informe de los jueces.
 | 5 | `/healthz` expone el SHA del commit | Se mantiene porque `scripts/check.sh` lo usa. Evaluar quitarlo si los jueces lo reportan | R3 |
 | 6 | `/media/` se sirve con `django.views.static.serve`, sin `Cache-Control` | Agregar cabeceras o servirlo desde otro lado. El traversal ya está bloqueado | R3 |
 | 7 | Reseñas sin límite por producto | Opcional: una reseña por usuario y producto (necesita migración) | R1 |
-| 8 | Tope global de unidades reservadas por producto | Opcional si los jueces reportan acaparamiento. Hoy rige el vencimiento de 15 min y los límites por cuenta y por IP | R1 |
+| 8 | **Stock retenido sin pagar** (reportado por los jueces: producto 8 sin stock por un pedido impago) | Mitigado: vencimiento de 15 min, tope por cuenta y límite de registro. **Decisión pendiente del equipo**: descontar el stock al pagar en vez de al crear el pedido. La concurrencia la sigue resolviendo `select_for_update` sobre la fila del producto: con dos pagos simultáneos por la última unidad, uno compra y el otro recibe "sin stock". El cambio es de experiencia de usuario y de contrato | R1 |
 
 ## Al desplegar esta rama
 
