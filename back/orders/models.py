@@ -1,10 +1,12 @@
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Upper
+from django.utils import timezone
 
 from accounts.models import SHIPPING_ADDRESS_MAX_LENGTH
 from catalog.models import PRODUCT_NAME_MAX_LENGTH
@@ -12,6 +14,12 @@ from catalog.models import PRODUCT_NAME_MAX_LENGTH
 COUPON_CODE_MAX_LENGTH = 32
 MIN_ITEM_QUANTITY = 1
 MAX_ITEM_QUANTITY = 10
+# Unpaid orders hold their stock only this long; then they are cancelled.
+ORDER_RESERVATION_MINUTES = 15
+
+
+def default_order_expiry():
+    return timezone.now() + timedelta(minutes=ORDER_RESERVATION_MINUTES)
 
 
 def normalize_coupon_code(code):
@@ -48,6 +56,7 @@ class Order(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         PAID = "paid", "Paid"
+        CANCELLED = "cancelled", "Cancelled (expired)"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
@@ -62,10 +71,15 @@ class Order(models.Model):
     payment_reference = models.CharField(max_length=128, unique=True, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(default=default_order_expiry)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
-        indexes = [models.Index(fields=["user", "-created_at"], name="orders_order_user_created")]
+        indexes = [
+            models.Index(fields=["user", "-created_at"], name="orders_order_user_created"),
+            models.Index(fields=["status", "expires_at"], name="orders_order_status_expiry"),
+        ]
         constraints = [
             models.CheckConstraint(condition=models.Q(subtotal__gt=0), name="orders_order_subtotal_gt_0"),
             models.CheckConstraint(
@@ -77,12 +91,29 @@ class Order(models.Model):
                 name="orders_order_total_consistent",
             ),
             models.CheckConstraint(
-                condition=models.Q(status__in=["pending", "paid"]), name="orders_order_status_valid"
+                condition=models.Q(status__in=["pending", "paid", "cancelled"]),
+                name="orders_order_status_valid",
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(status="pending", payment_reference__isnull=True, paid_at__isnull=True)
-                    | models.Q(status="paid", payment_reference__isnull=False, paid_at__isnull=False)
+                    models.Q(
+                        status="pending",
+                        payment_reference__isnull=True,
+                        paid_at__isnull=True,
+                        cancelled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status="paid",
+                        payment_reference__isnull=False,
+                        paid_at__isnull=False,
+                        cancelled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status="cancelled",
+                        payment_reference__isnull=True,
+                        paid_at__isnull=True,
+                        cancelled_at__isnull=False,
+                    )
                 ),
                 name="orders_order_payment_state_consistent",
             ),
