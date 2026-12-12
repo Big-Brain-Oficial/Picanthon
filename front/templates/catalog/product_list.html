@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Catálogo{% endblock %}
+{% block content %}
+<h1>Catálogo</h1>
+<form method="get" role="search">
+  <input type="search" name="q" value="{{ query }}" placeholder="Buscar productos" maxlength="100" aria-label="Buscar">
+  <button type="submit">Buscar</button>
+</form>
+{% if query %}<p class="muted">Resultados para «{{ query }}»: {{ products|length }}</p>{% endif %}
+<div class="product-grid">
+  {% for product in products %}
+    <article>
+      <a href="{% url 'catalog:product_detail' product.pk %}"><img src="{{ product.image.url }}" alt="{{ product.name }}" loading="lazy"></a>
+      <h3><a href="{% url 'catalog:product_detail' product.pk %}">{{ product.name }}</a></h3>
+      <p class="price">$ {{ product.price|floatformat:"2g" }}</p>
+      <p class="muted">{% if product.stock %}Stock: {{ product.stock }}{% else %}Sin stock{% endif %}</p>
+    </article>
+  {% empty %}
+    <p>No encontramos productos.</p>
+  {% endfor %}
+</div>
+{% endblock %}

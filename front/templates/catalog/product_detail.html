@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }}{% endblock %}
+{% block content %}
+<section class="product-hero">
+  <img src="{{ product.image.url }}" alt="{{ product.name }}">
+  <div>
+    <h1>{{ product.name }}</h1>
+    <p class="price">$ {{ product.price|floatformat:"2g" }}</p>
+    <p>{% if product.stock %}Stock disponible: <strong>{{ product.stock }}</strong>{% else %}<strong>Sin stock</strong>{% endif %}</p>
+    {% if product.stock %}
+      <form method="post" action="{% url 'orders:cart_add' %}">{% csrf_token %}
+        {{ cart_form.product_id }}
+        <label>Cantidad {{ cart_form.quantity }}</label>
+        <button type="submit">Agregar al carrito</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+<section>
+  <h2>Reseñas</h2>
+  {% if user.is_authenticated %}
+    <form method="post" action="{% url 'catalog:add_review' product.pk %}">{% csrf_token %}
+      {{ review_form.as_div }}
+      <button type="submit">Publicar reseña</button>
+    </form>
+  {% else %}
+    <p><a href="{% url 'accounts:login' %}?next={{ request.path|urlencode }}">Ingresá</a> para dejar una reseña.</p>
+  {% endif %}
+  {% for review in reviews %}
+    <div class="review"><strong>{{ review.user.email }}</strong> <small class="muted">{{ review.created_at|date:"d/m/Y H:i" }}</small><br>{{ review.text }}</div>
+  {% empty %}
+    <p class="muted">Todavía no hay reseñas.</p>
+  {% endfor %}
+</section>
+{% endblock %}

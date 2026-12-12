@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Pedido{% endblock %}
+{% block content %}
+<article>
+  <h1>Pedido #{{ order.pk|stringformat:"s"|slice:":8" }} {% include "orders/_status.html" %}</h1>
+  <p class="muted">Creado el {{ order.created_at|date:"d/m/Y H:i" }}{% if order.payment_reference %} · Referencia {{ order.payment_reference }}{% endif %}</p>
+  <table>
+    <thead><tr><th>Producto</th><th>Precio</th><th>Cantidad</th><th>Subtotal</th></tr></thead>
+    <tbody>{% for item in order.items.all %}<tr><td>{{ item.product_name }}</td><td>$ {{ item.unit_price|floatformat:"2g" }}</td><td>{{ item.quantity }}</td><td>$ {{ item.line_total|floatformat:"2g" }}</td></tr>{% endfor %}</tbody>
+  </table>
+  <table class="totals">
+    <tr><td>Subtotal</td><td>$ {{ order.subtotal|floatformat:"2g" }}</td></tr>
+    <tr><td>Descuento{% if order.coupon_code %} ({{ order.coupon_code }}){% endif %}</td><td>− $ {{ order.discount|floatformat:"2g" }}</td></tr>
+    <tr><th>Total</th><th>$ {{ order.total|floatformat:"2g" }}</th></tr>
+  </table>
+  <h3>Dirección de envío</h3>
+  <p class="review">{{ order.shipping_address }}</p>
+  {% if can_pay %}
+    <h3>Pagar (pasarela simulada)</h3>
+    <p class="muted">Esto es una simulación: no ingreses datos reales. Tarjeta de prueba aprobada: <strong>4242 4242 4242 4242</strong>. La reserva vence el {{ order.expires_at|date:"d/m/Y H:i" }}.</p>
+    <form method="post" action="{% url 'orders:order_pay' order.pk %}">{% csrf_token %}
+      {{ payment_form.as_div }}
+      <button type="submit">Pagar $ {{ order.total|floatformat:"2g" }}</button>
+    </form>
+  {% elif order.status == "pending" %}
+    <p>La reserva venció. Volvé a armar el carrito para comprar.</p>
+  {% endif %}
+</article>
+{% endblock %}
