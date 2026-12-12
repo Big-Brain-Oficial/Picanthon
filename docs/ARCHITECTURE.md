@@ -72,11 +72,11 @@ Referencias: OWASP Top 10 2021 (A01–A10), capítulos de OWASP ASVS 4.0.3 (V2�
 |---|---|---|---|---|
 | F01 | Fuerza bruta, cuentas duplicadas por mayúsculas, escalada en el registro | Rate limit por IP y cuenta con 429. Email normalizado y `UNIQUE(lower(email))`. `create_user` fuerza `is_staff=False`. Hash de Django y validadores. Logout por POST | config/security.py, accounts/models.py, vistas | A07 · V2, V3 · CWE-307, CWE-915, CWE-521 |
 | F02 | Inyección en la búsqueda | ORM con parámetros (`icontains`), sin SQL crudo | catalog/views.py | A03 · V5 · CWE-89 |
-| F03 | Imagen maliciosa (SVG con script, políglota, bomba de descompresión, path traversal) | Solo JPEG, PNG o WEBP verificados con Pillow, 2 MB y 16 MP como máximo. Nombre aleatorio. `nosniff`. `serve` con `safe_join` | catalog/models.py, config/views.py | A04 · V12 · CWE-434, CWE-22, CWE-400 |
-| F04 | Precio o cantidad manipulados, total calculado en el cliente | Carrito sin importes. Ids canónicos y cantidades enteras 1–10, como máximo 50 líneas. Total con precios de la base | orders/cart.py, orders/services.py | A04 · V5, V11 · CWE-20, CWE-602, CWE-682 |
+| F03 | Imagen maliciosa (SVG con script, políglota, bomba de descompresión, path traversal) | Solo JPEG (incluido MPO de celulares), PNG o WEBP verificados con Pillow, 2 MB y 16 MP como máximo. Nombre aleatorio. `nosniff`. `serve` con `safe_join` | catalog/models.py, config/views.py | A04 · V12 · CWE-434, CWE-22, CWE-400 |
+| F04 | Precio o cantidad manipulados, total calculado en el cliente | Carrito sin importes. Ids canónicos de hasta 19 dígitos y cantidades enteras 1–10, como máximo 50 líneas. Total con precios de la base | orders/cart.py, orders/services.py | A04 · V5, V11 · CWE-20, CWE-602, CWE-682 |
 | F05 | Cupón falso, inactivo o descuento mayor al total | Búsqueda exacta de cupones activos. `ROUND_HALF_UP`. `0 ≤ descuento ≤ subtotal` en código y en la base | orders/services.py, orders/models.py | A04 · V11 · CWE-682, CWE-840 |
 | F06 | Pago falso desde el navegador, doble pago, sobreventa en paralelo | `confirm_payment` con lock de la orden, solo la tarjeta de prueba, una única transición `pending → paid` y referencia `SIM-` del servidor. Stock reservado con `select_for_update` y `F()`. `paid ⇔ referencia` en la base | orders/services.py, orders/models.py | A04, A08 · V11 · CWE-362, CWE-367, CWE-345 |
-| F07 | IDOR: leer o pagar el pedido de otro | `get_object_or_404(Order, pk=…, user=request.user)` y UUID no adivinable. `confirm_payment(..., user=...)` repite el filtro | orders/views.py, orders/services.py | A01 · V4 · CWE-639 |
+| F07 | IDOR: leer o pagar el pedido de otro | `get_object_or_404(Order, pk=…, user=request.user)` y UUID no adivinable. `confirm_payment(..., user=...)` exige el usuario y repite el filtro | orders/views.py, orders/services.py | A01 · V4 · CWE-639 |
 | F08 | Cambiar campos ajenos al perfil | Formulario con solo `shipping_address` (500 caracteres, `CHECK`). La dirección se copia al pedido al comprar | accounts/forms.py, orders/services.py | A01 · V4, V5 · CWE-915 |
 | F09 | XSS almacenado, reseña anónima | Autoescape, sin `|safe` y CSP sin `unsafe-inline`. Reseña con sesión, no vacía y de 2000 caracteres como máximo | catalog/views.py, plantillas, catalog/models.py | A03 · V5 · CWE-79 |
 | F10 | Cliente entrando al admin, CSRF en operaciones admin | Admin de Django: `is_staff` y permisos por modelo, CSRF. Pedidos sin alta, edición ni borrado | */admin.py | A01, A05 · V4 · CWE-284, CWE-352 |
@@ -90,7 +90,7 @@ Cada una tiene una prueba que intenta romperla con un `UPDATE` directo y espera 
 
 | Invariante | Código | Base de datos |
 |---|---|---|
-| `price > 0`, `stock >= 0` | validadores del modelo | `CHECK` |
+| `0 < price <= 1.000.000`, `stock >= 0` | validadores del modelo | `CHECK` |
 | Cantidad de ítem entre 1 y 10 | `normalize_cart` | `CHECK` |
 | `0 <= discount <= subtotal`, `total = subtotal - discount` | `_totals` | `CHECK` |
 | `paid` si y solo si hay referencia y fecha de pago | `confirm_payment` | `CHECK` |
@@ -106,7 +106,7 @@ POST /checkout/  (sesión + CSRF)
   └─ create_order_from_cart(request.user, cart, coupon_code)
        atomic:
          lock User → lock Product ORDER BY pk → lock Coupon     (orden estable, sin deadlocks)
-         validar dirección, pendientes (≤5), stock, cupón
+         validar dirección, pendientes (≤5 pedidos, ≤20 unidades), stock, cupón
          Order(pending) + OrderItem(precio histórico)
          UPDATE stock = stock - n WHERE stock >= n               (F(), doble control)
        error → ValidationError, rollback total, el carrito queda igual
@@ -147,7 +147,7 @@ El GET de la orden nunca cambia su estado. El número de tarjeta no se guarda ni
 
 | Decisión | Motivo | Riesgo residual |
 |---|---|---|
-| El stock se reserva al crear la orden (contrato) | Evita vender algo que ya no hay al momento de pagar | Acaparamiento con órdenes impagas: tope de 5 pendientes por usuario. Sin vencimiento automático |
+| El stock se reserva al crear la orden (contrato) | Evita vender algo que ya no hay al momento de pagar | Acaparamiento con órdenes impagas: tope de 5 pedidos y 20 unidades pendientes por cuenta. Sin vencimiento automático; reponer stock desde el admin si hace falta |
 | Imagen con nombre aleatorio, no `upload_to="products/"` literal | Evita colisiones, sobrescritura y nombres maliciosos | Ninguno conocido |
 | Cupón de demo con código aleatorio o desde settings | Que no aparezca en el repositorio | El equipo lo consulta en el admin |
 | Pasarela simulada | La organización lo permitió | No representa un pago real: queda claro en la interfaz |
