@@ -93,7 +93,7 @@ Cada una tiene una prueba que intenta romperla con un `UPDATE` directo y espera 
 | `0 < price <= 1.000.000`, `stock >= 0` | validadores del modelo | `CHECK` |
 | Cantidad de ítem entre 1 y 10 | `normalize_cart` | `CHECK` |
 | `0 <= discount <= subtotal`, `total = subtotal - discount` | `_totals` | `CHECK` |
-| `paid` si y solo si hay referencia y fecha de pago | `confirm_payment` | `CHECK` |
+| `paid` si y solo si hay referencia y fecha de pago; `cancelled` solo con fecha de cancelación | `confirm_payment`, `release_expired_orders` | `CHECK` |
 | Email único sin importar mayúsculas | `normalize_email_address` | `UNIQUE(lower(email))` |
 | Código de cupón único sin importar mayúsculas | `normalize_coupon_code` | `UNIQUE(upper(code))` |
 | Reseña no vacía | `Review.clean` | `CHECK(length(trim(text)) > 0)` |
@@ -106,6 +106,7 @@ POST /checkout/  (sesión + CSRF)
   └─ create_order_from_cart(request.user, cart, coupon_code)
        atomic:
          lock User → lock Product ORDER BY pk → lock Coupon     (orden estable, sin deadlocks)
+         liberar reservas vencidas (cancelled + stock devuelto)
          validar dirección, pendientes (≤5 pedidos, ≤20 unidades), stock, cupón
          Order(pending) + OrderItem(precio histórico)
          UPDATE stock = stock - n WHERE stock >= n               (F(), doble control)
@@ -116,6 +117,7 @@ POST /orders/<uuid>/pay/  (dueño + CSRF)
        atomic:
          lock Order (filtrada por usuario)
          ya paid → devolver igual (idempotente)
+         vencida → cancelled, stock devuelto, ValidationError order_expired
          tarjeta distinta de la de prueba → ValidationError, sigue pending
          paid + SIM-<uuid> + paid_at
 ```
@@ -147,7 +149,7 @@ El GET de la orden nunca cambia su estado. El número de tarjeta no se guarda ni
 
 | Decisión | Motivo | Riesgo residual |
 |---|---|---|
-| El stock se reserva al crear la orden (contrato) | Evita vender algo que ya no hay al momento de pagar | Acaparamiento con órdenes impagas: tope de 5 pedidos y 20 unidades pendientes por cuenta. Sin vencimiento automático; reponer stock desde el admin si hace falta |
+| El stock se reserva al crear la orden (contrato) | Evita vender algo que ya no hay al momento de pagar | Reserva de 15 minutos: luego la orden pasa a `cancelled` y el stock vuelve. Tope de 5 pedidos y 20 unidades pendientes por cuenta. Comprar todo el stock pagando es compraventa normal |
 | Imagen con nombre aleatorio, no `upload_to="products/"` literal | Evita colisiones, sobrescritura y nombres maliciosos | Ninguno conocido |
 | Cupón de demo con código aleatorio o desde settings | Que no aparezca en el repositorio | El equipo lo consulta en el admin |
 | Pasarela simulada | La organización lo permitió | No representa un pago real: queda claro en la interfaz |
