@@ -68,14 +68,17 @@ Railway no admite railway.toml en servicios nuevos. La configuración vive en la
 
 | Ajuste | Valor |
 |---|---|
+| URL | https://bigbrain-picanthon.up.railway.app |
 | Origen | rama main, con Wait for CI |
 | Build | Dockerfile |
 | Healthcheck | /healthz |
-| Pre-deploy | `python manage.py migrate --noinput`, recién con accounts.User en main |
+| Pre-deploy | `python back/manage.py migrate --noinput`, recién con accounts.User en main |
 | Arranque | scripts/start.sh, definido en el Dockerfile |
 | Volumen | /data, con `MEDIA_ROOT=/data/media` |
 | Réplicas | 1, por el volumen |
 | Suspensión automática | activa: el plan Free no permite apagarla. La primera visita tras un rato sin uso demora más |
+
+Si cambia el dominio, actualizar también `ALLOWED_HOSTS` (conservando healthcheck.railway.app) y `CSRF_TRUSTED_ORIGINS`.
 
 Redis se conecta por red privada con `${{Redis.REDIS_URL}}`. Claves solo en el panel de Railway.
 
@@ -92,4 +95,4 @@ Proyecto `picanthon`, PostgreSQL 17, región us-west-1, plan gratuito. Supabase 
 
 Primera carga de datos: definir `BOOTSTRAP_DATA=1` y las variables `DJANGO_SUPERUSER_*`, desplegar, comprobar los diez productos, volver a `0` y borrar las credenciales.
 
-Comprobación posterior a cada deploy: `sh scripts/check.sh https://dominio <sha>`
+Comprobación posterior a cada deploy: `sh scripts/check.sh https://bigbrain-picanthon.up.railway.app <sha>`
