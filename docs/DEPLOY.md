@@ -82,6 +82,14 @@ Si cambia el dominio, actualizar también `ALLOWED_HOSTS` (conservando healthche
 
 Redis se conecta por red privada con `${{Redis.REDIS_URL}}`. Claves solo en el panel de Railway.
 
+### IP del cliente
+
+Los límites de intentos identifican al cliente por `X-Real-IP` (`config.security.client_ip`). Se toma el último valor y se valida como IP. Si falta o no es válido se usa `REMOTE_ADDR`, que detrás del proxy es compartido por todos.
+
+- La [documentación de Railway](https://docs.railway.com/networking/public-networking/specs-and-limits) indica que `X-Real-IP` identifica la IP del cliente, pero no aclara qué pasa si el cliente envía la suya.
+- En el [foro de Railway](https://station.railway.com/questions/official-x-real-ip-trust-guarantees-for-baaf8ac9) (01/11/2026), la cuenta "Railway" respondió que el borde la reemplaza, sin conservar ni agregar el valor enviado. No es una garantía formal y no lo probamos en producción.
+- Vale solo para el tráfico que entra por el dominio público. La red privada y un TCP Proxy no pasan por el borde: no crear un TCP Proxy hacia este servicio.
+
 ## Base de datos en Supabase
 
 Proyecto `picanthon`, PostgreSQL 17, región us-west-1, plan gratuito. Supabase se usa solo como PostgreSQL: sin su Auth, Storage ni API.
