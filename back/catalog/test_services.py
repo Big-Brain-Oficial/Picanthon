@@ -93,6 +93,30 @@ class ProductTests(TestCase):
         with self.assertRaises(ValidationError):
             make_product(image=upload("big.png", big))
 
+    def test_upload_is_reencoded_dropping_appended_payload(self):
+        polyglot = image_bytes() + b"<script>alert(1)</script><?php system($_GET[0]); ?>"
+        product = make_product(image=upload("poly.png", polyglot))
+        with product.image.open("rb") as stored:
+            data = stored.read()
+        self.assertNotIn(b"<script>", data)
+        self.assertNotIn(b"<?php", data)
+        self.assertTrue(product.image.name.endswith(".png"))
+
+    def test_upload_metadata_is_stripped(self):
+        buffer = io.BytesIO()
+        exif = Image.Exif()
+        exif[0x010E] = "secret-gps-location"  # ImageDescription
+        Image.new("RGB", (10, 10), (1, 2, 3)).save(buffer, format="JPEG", exif=exif.tobytes())
+        product = make_product(image=upload("meta.jpg", buffer.getvalue(), "image/jpeg"))
+        with product.image.open("rb") as stored:
+            self.assertNotIn(b"secret-gps-location", stored.read())
+
+    def test_phone_mpo_is_stored_as_jpeg(self):
+        product = make_product(name="Phone", image=upload("phone.mpo.jpg", image_bytes("MPO"), "image/jpeg"))
+        self.assertTrue(product.image.name.endswith(".jpg"))
+        with product.image.open("rb") as stored, Image.open(stored) as image:
+            self.assertEqual(image.format, "JPEG")
+
     def test_accepts_phone_mpo_jpeg(self):
         make_product(name="Phone", image=upload("phone.jpg", image_bytes("MPO"), "image/jpeg"))
         self.assertEqual(Product.objects.count(), 1)
