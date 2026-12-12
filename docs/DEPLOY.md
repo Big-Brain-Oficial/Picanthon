@@ -53,7 +53,7 @@ El número de tarjeta no se guarda ni se registra.
 ## Desarrollo local
 
 ```
-docker run -d --name picanthon-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=picanthon postgres:18
+docker run -d --name picanthon-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=picanthon postgres:17
 python -m venv .venv
 pip install -r back/requirements.txt
 cd back
@@ -77,7 +77,17 @@ Railway no admite railway.toml en servicios nuevos. La configuración vive en la
 | Réplicas | 1, por el volumen |
 | Suspensión automática | activa: el plan Free no permite apagarla. La primera visita tras un rato sin uso demora más |
 
-PostgreSQL y Redis se conectan por red privada con `${{Postgres.DATABASE_URL}}` y `${{Redis.REDIS_URL}}`. Claves solo en el panel de Railway.
+Redis se conecta por red privada con `${{Redis.REDIS_URL}}`. Claves solo en el panel de Railway.
+
+## Base de datos en Supabase
+
+Proyecto `picanthon`, PostgreSQL 17, región us-west-1, plan gratuito. Supabase se usa solo como PostgreSQL: sin su Auth, Storage ni API.
+
+- `DATABASE_URL` es la cadena **Session pooler** (puerto 5432) del botón Connect, terminada en `?sslmode=require`. La conexión directa usa IPv6 y el modo transacción (6543) no sirve con las conexiones persistentes de Django.
+- El esquema lo crean solo las migraciones de Django. No crear tablas desde el panel.
+- La API REST pública no tiene permisos sobre las tablas de `public` que crea Django, y además se desactiva en Integrations, Data API. No volver a otorgar permisos a `anon` ni `authenticated`.
+- El plan gratuito pausa el proyecto tras una semana con poca actividad. Se reanuda desde el panel.
+- Las pruebas y el desarrollo usan PostgreSQL local. Nunca apuntar `manage.py test` a Supabase.
 
 Primera carga de datos: definir `BOOTSTRAP_DATA=1` y las variables `DJANGO_SUPERUSER_*`, desplegar, comprobar los diez productos, volver a `0` y borrar las credenciales.
 
