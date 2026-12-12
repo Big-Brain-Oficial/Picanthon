@@ -3,9 +3,11 @@
 Every amount is computed here from persisted prices. Callers pass only the
 session cart (product id -> quantity) and an optional coupon code.
 """
+import hashlib
 import hmac
 from collections import defaultdict
 import logging
+import time
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -23,6 +25,7 @@ from .models import (
     COUPON_CODE_MAX_LENGTH,
     MAX_ITEM_QUANTITY,
     MIN_ITEM_QUANTITY,
+    ORDER_RESERVATION_MINUTES,
     Coupon,
     Order,
     OrderItem,
@@ -36,6 +39,9 @@ MAX_CART_LINES = 50
 MAX_PENDING_ORDERS_PER_USER = 5
 # Caps stock an account can hold in unpaid orders (inventory hoarding).
 MAX_PENDING_UNITS_PER_USER = 20
+# Caps units reserved from one client (the caller passes its IP) per reservation
+# window, so many free accounts behind one client cannot hoard stock together.
+MAX_PENDING_UNITS_PER_CLIENT = 30
 MAX_PRODUCT_ID_DIGITS = 19
 RELEASE_BATCH_SIZE = 200
 RELEASE_THROTTLE_SECONDS = 30
@@ -167,9 +173,51 @@ def quote_cart(cart, coupon_code=None):
     }
 
 
-def create_order_from_cart(user, cart, coupon_code=None):
+CLIENT_WINDOW_SECONDS = ORDER_RESERVATION_MINUTES * 60
+
+
+def _client_units_key(client_key):
+    # The window number is part of the key, so a counter that ever lost its
+    # expiry is simply never read again instead of blocking the client forever.
+    window = int(time.time() // CLIENT_WINDOW_SECONDS)
+    digest = hashlib.sha256(client_key.encode("utf-8")).hexdigest()
+    return f"orders:client-units:{window}:{digest}"
+
+
+def _reserve_client_units(client_key, units):
+    """Count ``units`` against the client's quota and return the counter key.
+
+    Raises ValidationError, without counting them, when the quota is exceeded.
+    """
+    key = _client_units_key(client_key)
+    cache.add(key, 0, timeout=2 * CLIENT_WINDOW_SECONDS)
+    try:
+        total = cache.incr(key, units)
+    except ValueError:  # Evicted between add and incr.
+        cache.set(key, units, timeout=2 * CLIENT_WINDOW_SECONDS)
+        total = units
+    if total > MAX_PENDING_UNITS_PER_CLIENT:
+        _release_client_units(key, units)
+        raise ValidationError(
+            "Too many unpaid items were reserved from this connection.",
+            code="too_many_pending_client_units",
+        )
+    return key
+
+
+def _release_client_units(key, units):
+    """Give back units to the same window they were counted in."""
+    try:
+        cache.decr(key, units)
+    except ValueError:  # Already expired: nothing left to give back.
+        pass
+
+
+def create_order_from_cart(user, cart, coupon_code=None, *, client_key=None):
     """Create a pending order for ``user`` and reserve its stock atomically.
 
+    ``client_key`` (the caller passes the client IP) adds a cap on units reserved
+    from that client during one reservation window, shared by every account.
     Raises ValidationError on any business rejection, leaving no partial changes.
     """
     if user is None or not getattr(user, "is_authenticated", False):
@@ -178,6 +226,17 @@ def create_order_from_cart(user, cart, coupon_code=None):
     if not normalized:
         raise ValidationError("Your cart is empty.", code="empty_cart")
 
+    units = sum(normalized.values())
+    quota_key = _reserve_client_units(client_key, units) if client_key else None
+    try:
+        return _create_order(user, normalized, coupon_code)
+    except BaseException:
+        if quota_key:
+            _release_client_units(quota_key, units)
+        raise
+
+
+def _create_order(user, normalized, coupon_code):
     # Give back stock held by expired reservations before checking availability.
     release_expired_orders()
 
@@ -328,6 +387,35 @@ def _cancel_locked_orders(orders, now):
     for order in orders:
         order.status = Order.Status.CANCELLED
         order.cancelled_at = now
+
+
+def cancel_pending_orders(order_ids):
+    """Cancel the given orders that are still pending and return their stock.
+
+    For staff remediation (Django admin). Paid or cancelled orders, unknown or
+    malformed ids, and orders locked by a payment in progress are left alone.
+    Returns how many orders were cancelled.
+    """
+    ids = []
+    for raw_id in order_ids:
+        try:
+            ids.append(raw_id if isinstance(raw_id, uuid.UUID) else uuid.UUID(str(raw_id)))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if not ids:
+        return 0
+    now = timezone.now()
+    with transaction.atomic():
+        orders = list(
+            Order.objects.select_for_update(skip_locked=True)
+            .filter(pk__in=ids, status=Order.Status.PENDING)
+            .order_by("pk")
+        )
+        if orders:
+            _cancel_locked_orders(orders, now)
+    if orders:
+        logger.info("Staff cancelled %s pending orders", len(orders))
+    return len(orders)
 
 
 def release_expired_orders():

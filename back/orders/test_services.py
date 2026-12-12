@@ -8,6 +8,8 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
+from django.contrib.auth.models import Permission
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.core.management import call_command
@@ -20,7 +22,9 @@ from catalog.test_services import image_bytes
 from orders.models import ORDER_RESERVATION_MINUTES, Coupon, Order, OrderItem
 from orders.services import (
     MAX_PENDING_ORDERS_PER_USER,
+    MAX_PENDING_UNITS_PER_CLIENT,
     MAX_PENDING_UNITS_PER_USER,
+    cancel_pending_orders,
     confirm_payment,
     create_order_from_cart,
     quote_cart,
@@ -453,7 +457,7 @@ class ReservationExpiryTests(TestCase):
         order = create_order_from_cart(self.buyer, {str(self.product.pk): 1})
         window = timedelta(minutes=ORDER_RESERVATION_MINUTES)
         self.assertTrue(before + window <= order.expires_at <= timezone.now() + window)
-        self.assertEqual(ORDER_RESERVATION_MINUTES, 15)
+        self.assertEqual(ORDER_RESERVATION_MINUTES, 10)
 
     def test_release_cancels_expired_orders_and_returns_stock_once(self):
         expired = create_order_from_cart(self.buyer, {str(self.product.pk): 3})
@@ -573,3 +577,116 @@ class ConcurrentExpiryTests(TransactionTestCase):
         self.assertEqual(order.status, Order.Status.CANCELLED, outcomes)
         self.assertIn("order_expired", outcomes)
         self.assertEqual(product.stock, 5, outcomes)  # returned exactly once
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class ClientReservationCapTests(TestCase):
+    """Accounts sharing one client (IP) cannot jointly hoard stock (FaradAI #3, #4)."""
+
+    CLIENT = "203.0.113.7"
+
+    def setUp(self):
+        cache.clear()
+        self.product = make_product("Mate", "100.00", stock=100)
+        self.cart = {str(self.product.pk): 10}
+
+    def test_cap_is_30_units(self):
+        self.assertEqual(MAX_PENDING_UNITS_PER_CLIENT, 30)
+
+    def test_accounts_from_same_client_share_the_unit_cap(self):
+        for i in range(3):
+            create_order_from_cart(make_buyer(f"a{i}@example.com"), self.cart, client_key=self.CLIENT)
+        before = snapshot()
+        with self.assertRaises(ValidationError) as ctx:
+            create_order_from_cart(make_buyer("a3@example.com"), {str(self.product.pk): 1}, client_key=self.CLIENT)
+        self.assertEqual(ctx.exception.code, "too_many_pending_client_units")
+        self.assertEqual(snapshot(), before)
+
+        other = create_order_from_cart(make_buyer("b@example.com"), self.cart, client_key="198.51.100.9")
+        self.assertEqual(other.status, Order.Status.PENDING)
+
+    def test_rejected_order_does_not_consume_client_quota(self):
+        scarce = make_product("Termo", "100.00", stock=1)
+        for i in range(4):
+            with self.assertRaises(ValidationError) as ctx:
+                create_order_from_cart(
+                    make_buyer(f"x{i}@example.com"), {str(scarce.pk): 10}, client_key=self.CLIENT
+                )
+            self.assertEqual(ctx.exception.code, "insufficient_stock")
+        for i in range(3):
+            create_order_from_cart(make_buyer(f"a{i}@example.com"), self.cart, client_key=self.CLIENT)
+        self.assertEqual(Order.objects.count(), 3)
+
+    def test_without_client_key_only_account_caps_apply(self):
+        for i in range(4):
+            create_order_from_cart(make_buyer(f"a{i}@example.com"), self.cart)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 60)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class CancelPendingOrdersTests(TestCase):
+    """Staff can release hoarded stock at once instead of waiting (FaradAI #1-#4)."""
+
+    def setUp(self):
+        self.product = make_product("Mate", "100.00", stock=10)
+        self.buyer = make_buyer()
+        self.order = create_order_from_cart(self.buyer, {str(self.product.pk): 4})
+
+    def stock(self):
+        self.product.refresh_from_db()
+        return self.product.stock
+
+    def test_cancels_pending_order_and_returns_stock_once(self):
+        self.assertEqual(self.stock(), 6)
+        self.assertEqual(cancel_pending_orders([self.order.pk]), 1)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.Status.CANCELLED)
+        self.assertIsNotNone(self.order.cancelled_at)
+        self.assertEqual(self.stock(), 10)
+        self.assertEqual(cancel_pending_orders([self.order.pk]), 0)
+        self.assertEqual(self.stock(), 10)
+
+    def test_paid_order_is_left_untouched(self):
+        confirm_payment(self.order.pk, TEST_CARD, user=self.buyer)
+        before = snapshot()
+        self.assertEqual(cancel_pending_orders([self.order.pk]), 0)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.Status.PAID)
+        self.assertEqual(snapshot(), before)
+
+    def test_invalid_ids_are_ignored(self):
+        before = snapshot()
+        self.assertEqual(cancel_pending_orders(["nope", None, 7, uuid.uuid4()]), 0)
+        self.assertEqual(snapshot(), before)
+
+    def test_admin_action_cancels_selected_pending_orders(self):
+        admin_user = User.objects.create_superuser(email="root@example.com", password="x")
+        self.client.force_login(admin_user)
+        changelist = self.client.get("/admin/orders/order/")
+        self.assertContains(changelist, "Cancelar pedidos pendientes y devolver stock")
+        response = self.client.post(
+            "/admin/orders/order/",
+            {"action": "cancel_selected_pending_orders", "_selected_action": [str(self.order.pk)]},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.Status.CANCELLED)
+        self.assertEqual(self.stock(), 10)
+
+    def test_staff_with_view_only_permission_cannot_cancel(self):
+        staff = User.objects.create_user(email="staff@example.com", password="x")
+        staff.is_staff = True
+        staff.save()
+        staff.user_permissions.add(Permission.objects.get(codename="view_order"))
+        self.client.force_login(staff)
+        changelist = self.client.get("/admin/orders/order/")
+        self.assertEqual(changelist.status_code, 200)
+        self.assertNotContains(changelist, "Cancelar pedidos pendientes y devolver stock")
+        self.client.post(
+            "/admin/orders/order/",
+            {"action": "cancel_selected_pending_orders", "_selected_action": [str(self.order.pk)]},
+        )
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.Status.PENDING)
+        self.assertEqual(self.stock(), 6)

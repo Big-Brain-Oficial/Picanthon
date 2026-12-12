@@ -4,7 +4,8 @@ import tempfile
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
@@ -12,6 +13,7 @@ from django.test import TestCase, override_settings
 from PIL import Image
 
 from catalog.models import MAX_IMAGE_BYTES, Product, Review
+from catalog.services import publish_review
 from orders.models import Coupon
 
 MEDIA_ROOT = tempfile.mkdtemp(prefix="picanton-test-media-")
@@ -179,3 +181,50 @@ class SeedProductsTests(TestCase):
     def test_seed_coupon_code_from_settings(self):
         call_command("seed_products", stdout=io.StringIO())
         self.assertEqual(Coupon.objects.get().code, "WELCOME10")
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class PublishReviewTests(TestCase):
+    """One review per user and product: no review bombing (FaradAI #13, #14)."""
+
+    def setUp(self):
+        self.product = make_product()
+        self.user = get_user_model().objects.create_user(email="r@example.com", password="x")
+
+    def test_publishes_trimmed_text(self):
+        review = publish_review(self.user, self.product, "  Muy bueno  ")
+        self.assertEqual((review.product, review.user, review.text), (self.product, self.user, "Muy bueno"))
+
+    def test_second_review_on_same_product_is_rejected(self):
+        publish_review(self.user, self.product, "Primera")
+        with self.assertRaises(ValidationError) as ctx:
+            publish_review(self.user, self.product, "Segunda")
+        self.assertEqual(ctx.exception.code, "duplicate_review")
+        self.assertEqual(list(Review.objects.values_list("text", flat=True)), ["Primera"])
+
+    def test_other_product_or_other_user_is_allowed(self):
+        publish_review(self.user, self.product, "Primera")
+        publish_review(self.user, make_product(name="Termo"), "Otra")
+        other = get_user_model().objects.create_user(email="o@example.com", password="x")
+        publish_review(other, self.product, "De otro")
+        self.assertEqual(Review.objects.count(), 3)
+
+    def test_invalid_text_is_rejected(self):
+        for text in ("", "   ", None, 123, "x" * 2001, "hola\x00mundo"):
+            with self.subTest(text=repr(text)[:20]):
+                with self.assertRaises(ValidationError) as ctx:
+                    publish_review(self.user, self.product, text)
+                self.assertEqual(ctx.exception.code, "invalid_review")
+        self.assertEqual(Review.objects.count(), 0)
+
+    def test_inactive_user_is_rejected(self):
+        self.user.is_active = False
+        self.user.save()
+        with self.assertRaises(PermissionDenied):
+            publish_review(self.user, self.product, "Hola")
+        self.assertEqual(Review.objects.count(), 0)
+
+    def test_anonymous_user_is_rejected(self):
+        with self.assertRaises(PermissionDenied):
+            publish_review(AnonymousUser(), self.product, "Hola")
+        self.assertEqual(Review.objects.count(), 0)

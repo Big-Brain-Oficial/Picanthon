@@ -15,7 +15,7 @@ COUPON_CODE_MAX_LENGTH = 32
 MIN_ITEM_QUANTITY = 1
 MAX_ITEM_QUANTITY = 10
 # Unpaid orders hold their stock only this long; then they are cancelled.
-ORDER_RESERVATION_MINUTES = 15
+ORDER_RESERVATION_MINUTES = 10
 
 
 def default_order_expiry():
