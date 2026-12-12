@@ -1,0 +1,26 @@
+"""Business rules for reviews."""
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+
+from .models import REVIEW_TEXT_MAX_LENGTH, Review
+
+
+def publish_review(user, product, text):
+    """Publish ``user``'s plain-text review of ``product``.
+
+    One review per user and product (stops review bombing). Raises
+    ValidationError with code "invalid_review" for blank or oversized text and
+    "duplicate_review" when the user already reviewed the product.
+    """
+    if user is None or not getattr(user, "is_authenticated", False):
+        raise PermissionDenied("Authentication required.")
+    cleaned = text.strip() if isinstance(text, str) else ""
+    if not cleaned or len(cleaned) > REVIEW_TEXT_MAX_LENGTH:
+        raise ValidationError("The review must be 1-2000 characters long.", code="invalid_review")
+    with transaction.atomic():
+        # Serializes two simultaneous posts from the same user (CWE-362).
+        get_user_model().objects.select_for_update().get(pk=user.pk)
+        if Review.objects.filter(user_id=user.pk, product_id=product.pk).exists():
+            raise ValidationError("You already reviewed this product.", code="duplicate_review")
+        return Review.objects.create(product=product, user_id=user.pk, text=cleaned)
