@@ -3,22 +3,21 @@ import tempfile
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.http import HttpResponse
-from django.contrib.auth import get_user_model
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from config import security
-from config.security import client_ip, login_rate_limit
+from config.security import client_ip, login_rate_limit, login_rate_limit_for
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
 
 class HealthzTests(SimpleTestCase):
-    @override_settings(APP_VERSION="abc123")
-    def test_reports_version(self):
+    def test_does_not_expose_version(self):
         response = self.client.get("/healthz")
-        self.assertEqual(response.json(), {"status": "ok", "version": "abc123"})
+        self.assertEqual(response.json(), {"status": "ok"})
 
     @override_settings(SECURE_SSL_REDIRECT=True)
     def test_only_healthz_skips_https_redirect(self):
@@ -38,6 +37,24 @@ class HeaderTests(SimpleTestCase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertEqual(response["X-Frame-Options"], "DENY")
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+
+    def assert_permissions_policy(self, response):
+        self.assertEqual(
+            response["Permissions-Policy"],
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        )
+
+    def test_permissions_policy(self):
+        self.assert_permissions_policy(self.client.get("/healthz"))
+        missing = self.client.get("/ruta-inexistente")
+        self.assertEqual(missing.status_code, 404)
+        self.assert_permissions_policy(missing)
+
+    @override_settings(SECURE_SSL_REDIRECT=True)
+    def test_permissions_policy_on_https_redirect(self):
+        response = self.client.get("/otra")
+        self.assertEqual(response.status_code, 301)
+        self.assert_permissions_policy(response)
 
 
 class MediaTests(SimpleTestCase):
@@ -107,36 +124,33 @@ class LoginRateLimitTests(SimpleTestCase):
         self.assertEqual(codes, [200, 200, 200, 200, 429])
         self.assertEqual(self.post(ip="2.2.2.2", username="u9").status_code, 200)
 
-    @override_settings(LOGIN_RATE_LIMIT_IP=100)
-    def test_no_global_lockout_from_other_ips(self):
-        # FaradAI #11: failures spread over many IPs must not lock the account everywhere.
-        for i in range(30):
-            self.post(ip=f"10.0.0.{i}", username="victim@x.com")
-        self.assertEqual(self.post(ip="10.0.1.1", username="victim@x.com").status_code, 200)
+    def test_surfaces_never_share_counters(self):
+        other = login_rate_limit_for("otra")(lambda request: HttpResponse("ok"))
+        for _ in range(5):
+            self.post(username="a@x.com")
+        self.assertEqual(self.post(username="a@x.com").status_code, 429)
+        request = RequestFactory().post("/", {"username": "a@x.com"}, HTTP_X_REAL_IP="1.1.1.1")
+        self.assertEqual(other(request).status_code, 200)
 
     def test_get_is_not_limited(self):
         for _ in range(10):
             self.assertEqual(self.view(RequestFactory().get("/")).status_code, 200)
 
-    def test_proxy_header_takes_last_valid_value(self):
-        factory = RequestFactory()
-        for header, expected in (
-            ("1.1.1.1, 2.2.2.2", "2.2.2.2"),
-            (" 3.3.3.3 ", "3.3.3.3"),
-            ("basura", "127.0.0.1"),
-            ("1.1.1.1, basura", "127.0.0.1"),
-        ):
+    def test_client_ip_reads_only_a_valid_proxy_value(self):
+        cases = {
+            "1.1.1.1, 2.2.2.2": "2.2.2.2",
+            " 3.3.3.3 ": "3.3.3.3",
+            "2001:DB8::1": "2001:db8::/64",
+            "basura": "127.0.0.1",
+            "1.1.1.1, basura": "127.0.0.1",
+            "1.1.1.1,": "127.0.0.1",
+            "": "127.0.0.1",
+        }
+        for header, expected in cases.items():
             with self.subTest(header=header):
-                self.assertEqual(client_ip(factory.get("/", HTTP_X_REAL_IP=header)), expected)
-
-    def test_ipv6_is_grouped_by_64_prefix(self):
-        factory = RequestFactory()
-        first = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:12:1::5"))
-        second = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:12:ffff::9"))
-        self.assertEqual(first, "2001:db8:abcd:12::/64")
-        self.assertEqual(first, second)
-        other = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:13::1"))
-        self.assertNotEqual(first, other)
+                request = RequestFactory().get("/", HTTP_X_REAL_IP=header)
+                self.assertEqual(client_ip(request), expected)
+        self.assertEqual(client_ip(RequestFactory().get("/")), "127.0.0.1")
 
     def test_proxy_header_is_ignored_without_proxy(self):
         request = RequestFactory().get("/", HTTP_X_REAL_IP="9.9.9.9")
@@ -150,6 +164,79 @@ class LoginRateLimitTests(SimpleTestCase):
             response = self.client.post("/admin/login/", {"username": "a@x.com"})
         self.assertEqual(response.status_code, 429)
         self.assertNotIn("a@x.com", "".join(logs.output))
+
+
+@override_settings(
+    CACHES=LOCMEM,
+    BEHIND_PROXY=True,
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+)
+class LoginSurfaceTests(TestCase):
+    """PoC del escaneo FaradAI #8 a #12, con los límites reales y cuentas sintéticas."""
+
+    CUSTOMER = "/accounts/login/"
+    ADMIN = "/admin/login/"
+    PASSWORD = "clave-sintetica-1"
+
+    @classmethod
+    def setUpTestData(cls):
+        User = get_user_model()
+        cls.admin = User.objects.create_superuser(email="admin@x.com", password=cls.PASSWORD)
+        cls.customer = User.objects.create_user(email="cliente@x.com", password=cls.PASSWORD)
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def login(self, path, email, password="incorrecta", ip="1.1.1.1", client=None):
+        # Cliente nuevo por intento: cada solicitud llega sin sesión previa.
+        return (client or Client()).post(
+            path, {"username": email, "password": password}, HTTP_X_REAL_IP=ip
+        ).status_code
+
+    def test_customer_login_cannot_lock_admin_account(self):  # 11 y 12
+        codes = [self.login(self.CUSTOMER, "admin@x.com") for _ in range(6)]
+        self.assertEqual(codes, [200] * 5 + [429])
+        self.assertEqual(self.login(self.ADMIN, "admin@x.com", self.PASSWORD), 302)
+
+    def test_customer_login_cannot_exhaust_admin_ip_budget(self):  # 8 y 9
+        codes = [self.login(self.CUSTOMER, f"bogus{i}@x.com") for i in range(31)]
+        self.assertEqual(codes, [200] * 30 + [429])
+        self.assertEqual(self.login(self.ADMIN, "admin@x.com", self.PASSWORD), 302)
+
+    def test_admin_login_is_still_limited(self):
+        codes = [self.login(self.ADMIN, "admin@x.com") for _ in range(6)]
+        self.assertEqual(codes, [200] * 5 + [429])
+        self.assertEqual(self.login(self.ADMIN, "admin@x.com", self.PASSWORD), 429)
+        self.assertEqual(self.login(self.CUSTOMER, "cliente@x.com", self.PASSWORD), 302)
+
+    def test_many_ips_cannot_lock_an_account_everywhere(self):
+        for i in range(21):
+            self.login(self.CUSTOMER, "cliente@x.com", ip=f"10.0.0.{i}")
+        self.assertEqual(
+            self.login(self.CUSTOMER, "cliente@x.com", self.PASSWORD, ip="10.0.1.1"), 302
+        )
+
+    def test_successful_login_clears_account_and_is_not_counted(self):
+        for _ in range(3):
+            for _ in range(4):
+                self.assertEqual(self.login(self.CUSTOMER, "cliente@x.com"), 200)
+            self.assertEqual(self.login(self.CUSTOMER, "cliente@x.com", self.PASSWORD), 302)
+        # Los 12 fallos siguen contando para la IP; los 3 ingresos correctos no.
+        codes = [self.login(self.CUSTOMER, f"bogus{i}@x.com") for i in range(19)]
+        self.assertEqual(codes, [200] * 18 + [429])
+
+    def test_open_session_cannot_reset_counters(self):
+        # Con sesión abierta el login redirige sin mirar la clave: no es un ingreso.
+        attacker = Client()
+        attacker.force_login(self.customer)
+        for _ in range(5):
+            self.assertEqual(self.login(self.CUSTOMER, "admin@x.com"), 200)
+        self.login(self.CUSTOMER, "admin@x.com", client=attacker)
+        self.assertEqual(self.login(self.CUSTOMER, "admin@x.com"), 429)
+        for _ in range(5):
+            self.login(self.CUSTOMER, "cliente@x.com", client=attacker)
+        self.assertEqual(self.login(self.CUSTOMER, "cliente@x.com"), 429)
 
 
 class ForbiddenPatternTests(SimpleTestCase):
@@ -212,8 +299,8 @@ FAST_HASHER = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     LOGIN_RATE_LIMIT_IP=4,
     PASSWORD_HASHERS=FAST_HASHER,
 )
-class AdminLockoutTests(TestCase):
-    """FaradAI #1, #2, #8-#12: nobody can lock the admin out of the panel."""
+class DeviceTrustAndAuthCapTests(TestCase):
+    """The admin gets in during an attack from the same network; hashing is capped."""
 
     ADMIN = "admin@example.com"
     PASSWORD = "Admin-Secret-123"
@@ -230,20 +317,15 @@ class AdminLockoutTests(TestCase):
     def admin_login(self, client, password=PASSWORD):
         return client.post("/admin/login/", {"username": self.ADMIN, "password": password, "next": "/admin/"})
 
-    def test_customer_login_failures_do_not_lock_admin_login(self):
-        attacker = self.client_at()
-        codes = [
-            attacker.post("/accounts/login/", {"username": self.ADMIN, "password": f"bad{i}"}).status_code
-            for i in range(6)
-        ]
-        self.assertEqual(codes[-1], 429)
-        self.assertEqual(self.admin_login(self.client_at()).status_code, 302)
-
-    def test_customer_ip_flood_does_not_lock_admin_login(self):
-        attacker = self.client_at()
-        for i in range(6):
-            attacker.post("/accounts/login/", {"username": f"bogus{i}@example.com", "password": "x"})
-        self.assertEqual(self.admin_login(self.client_at()).status_code, 302)
+    def test_ipv6_is_grouped_by_64_prefix(self):
+        factory = RequestFactory()
+        first = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:12:1::5"))
+        second = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:12:ffff::9"))
+        other = client_ip(factory.get("/", HTTP_X_REAL_IP="2001:db8:abcd:13::1"))
+        self.assertEqual(first, "2001:db8:abcd:12::/64")
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, other)
+        self.assertEqual(client_ip(factory.get("/", HTTP_X_REAL_IP="::ffff:198.51.100.7")), "198.51.100.7")
 
     def test_trusted_device_logs_in_during_attack_from_same_ip(self):
         admin_browser = self.client_at()
@@ -266,19 +348,14 @@ class AdminLockoutTests(TestCase):
         codes = [self.admin_login(attacker, password=f"bad{i}").status_code for i in range(3)]
         self.assertEqual(codes, [200, 200, 429])
 
-    def test_success_resets_account_failures(self):
-        browser = self.client_at()
-        self.assertEqual(self.admin_login(browser, password="bad").status_code, 200)
-        self.assertEqual(self.admin_login(browser).status_code, 302)
-        browser.post("/admin/logout/")
-        stranger = self.client_at()
-        codes = [self.admin_login(stranger, password=f"bad{i}").status_code for i in range(2)]
-        self.assertEqual(codes, [200, 200])
-
-    def test_logged_in_customer_cannot_reset_admin_failures(self):
+    def test_cookie_for_other_account_does_not_bypass(self):
         customer = get_user_model().objects.create_user(email="c@example.com", password="Cust-Secret-123")
         browser = self.client_at()
-        browser.force_login(customer)
+        self.assertEqual(
+            browser.post("/accounts/login/", {"username": customer.email, "password": "Cust-Secret-123"}).status_code,
+            302,
+        )
+        browser.post("/accounts/logout/")
         codes = [self.admin_login(browser, password=f"bad{i}").status_code for i in range(3)]
         self.assertEqual(codes[-1], 429)
 
@@ -286,8 +363,7 @@ class AdminLockoutTests(TestCase):
         slots = [security._AUTH_SLOTS.acquire(blocking=False) for _ in range(settings.AUTH_HASH_CONCURRENCY)]
         self.assertTrue(all(slots))
         try:
-            response = self.admin_login(self.client_at())
-            self.assertEqual(response.status_code, 429)
+            self.assertEqual(self.admin_login(self.client_at()).status_code, 429)
             register = self.client_at().post(
                 "/accounts/register/",
                 {"email": "new@example.com", "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},

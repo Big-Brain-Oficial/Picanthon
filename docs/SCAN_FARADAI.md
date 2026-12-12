@@ -14,12 +14,12 @@ Análisis del informe `Scan_Vuln_FaradAI.pdf` (raíz del repo, run `faradai-runn
 
 | Problema | Hallazgos del informe | Severidad más alta | Estado tras este PR | Dueño |
 |---|---|---|---|---|
-| **A.** El login de clientes puede bloquear el login del admin | #8, #9, #10, #11, #12 y la mitad de #1/#2 | MEDIUM (HIGH en cadena) | ❌ Pendiente | R3 |
+| **A.** El login de clientes puede bloquear el login del admin | #8, #9, #10, #11, #12 y la mitad de #1/#2 | MEDIUM (HIGH en cadena) | ✅ Resuelto en `fix/scan-r3` (falta desplegar) | R3 |
 | **B.** Acaparamiento de stock con pedidos sin pagar | #3, #4 y la mitad de #1/#2 | HIGH | 🟡 Mitigado parcialmente | R1 (+ R2 cablea) |
-| **C.** Cadena A + B: producto agotado y admin bloqueado a la vez | #1, #2 | HIGH | ❌ Se cierra al resolver A y B | R3 + R1 |
+| **C.** Cadena A + B: producto agotado y admin bloqueado a la vez | #1, #2 | HIGH | 🟡 Mitad del login resuelta en `fix/scan-r3`. Se cierra con B y la verificación de la sección 6 | R3 + R1 |
 | **D.** Carrera en el registro: 500 y saturación de workers | #5, #6, #7 (teórico) | HIGH | ✅ Resuelto (falta verificarlo en prod) | — |
 | **E.** Reseñas repetidas sin límite (review bombing) | #13, #14 | MEDIUM | 🟡 Mitigado parcialmente | R1 (+ R2 cablea) |
-| **F.** Informativos: cabecera, versión expuesta, reuso de credenciales | #15, #16, #17, #18 | INFO | ❌ Pendiente | R3 |
+| **F.** Informativos: cabecera, versión expuesta, reuso de credenciales | #15, #16, #17, #18 | INFO | 🟡 #15, #16 y #17 resueltos en `fix/scan-r3`. #18 pendiente: requiere producción | R3 |
 
 **Base común: la IP del cliente.** Todos los límites por IP leen `X-Real-IP` sin validarlo (`back/config/security.py`, `client_ip`). Si el proxy deja pasar una cabecera enviada por el cliente, A, B y D se reabren con solo cambiar ese valor en cada request. Por eso es la tarea **P0** de R3 y va primero.
 
@@ -229,3 +229,33 @@ def client_ip(request) -> str: ...
 2. Repetir en local los PoC de #1/#2, #4, #6, #11 y #13 y comprobar el resultado esperado de cada contrato.
 3. Deploy (R3), `sh scripts/check.sh <url>` y la planilla F01–F10 en el navegador.
 4. Actualizar la tabla de la sección 1 con el commit que cerró cada problema.
+
+## 7. Estado de R3 (rama `fix/scan-r3`)
+
+| Tarea | Hallazgos | Estado | Qué cambió |
+|---|---|---|---|
+| **P0** IP confiable | Base de A, B, D y E | ✅ Hecho | `client_ip` toma el último valor de `X-Real-IP` y lo valida como IP. Si no es válido usa `REMOTE_ADDR` |
+| **P1** Login por superficie | #8, #9, #10, #11, #12 y la mitad de #1, #2 | ✅ Hecho | Contadores separados para clientes y admin, con nombre de superficie obligatorio. Sin contador global por cuenta. Un ingreso correcto no suma y limpia el contador de esa IP y cuenta |
+| **P2** `Permissions-Policy` | #15 | ✅ Hecho | Cabecera en todas las respuestas, incluidos redirecciones y errores |
+| **P3** `/healthz` | #16, #17 | ✅ Hecho | Responde solo `{"status": "ok"}`. El commit desplegado se verifica en Railway (`docs/DEPLOY.md`) |
+| **P4** Operación en producción | #18 | ❌ Pendiente | Necesita autorización del equipo |
+
+**Verificado en local**, con datos sintéticos y la imagen de producción:
+
+- #11: seis intentos fallidos contra `/accounts/login/` con la cuenta del admin. El admin entra igual (302).
+- #8: 31 intentos desde una IP, el último con 429. El admin entra igual desde esa IP (302).
+- `/admin/login/` sigue limitado: de 20 intentos simultáneos pasan 5.
+- #5, #6: ocho registros simultáneos con el mismo email crean una sola cuenta, sin errores 500.
+
+**Falta**
+
+1. Desplegar, ejecutar `sh scripts/check.sh <url>` y completar la planilla F01–F10 en el navegador.
+2. P4: cambiar la contraseña del admin por una aleatoria y única, y borrar los datos de prueba.
+3. Repetir en local la cadena completa de #1 y #2, con la cancelación desde el admin (sección 6).
+4. Confirmar que Railway reemplaza `X-Real-IP`. Lo afirma en su foro, pero no está en la documentación oficial ni lo probamos. Detalle en `docs/DEPLOY.md`.
+
+**Riesgos que quedan**
+
+- Quien comparte IP con el admin todavía puede agotar el límite si ataca `/admin/login/` directamente.
+- Sin contador global, la fuerza bruta repartida entre muchas IPs depende de que la contraseña del admin sea fuerte. Por eso P4 importa.
+- **Para R1 (#3, #4):** el tope de 30 unidades por cliente usa ventanas fijas de reloj. Al cambiar de ventana el contador arranca de cero, así que se pueden reservar hasta 60 unidades alrededor de ese momento. Por lo mismo, `test_accounts_from_same_client_share_the_unit_cap` falla de forma intermitente si corre justo en el cambio.

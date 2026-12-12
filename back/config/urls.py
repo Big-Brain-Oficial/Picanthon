@@ -4,8 +4,8 @@ from django.urls import include, path
 from config import views
 from config.security import login_rate_limit_for
 
-# El panel tiene su propio login y contadores propios: los intentos contra el
-# login de clientes no consumen su cupo (FaradAI #8-#12).
+# Mismo límite que el login de clientes, con contadores propios: los intentos
+# contra la tienda no pueden dejar al personal fuera del panel.
 admin.site.login = login_rate_limit_for("admin")(admin.site.login)
 
 urlpatterns = [

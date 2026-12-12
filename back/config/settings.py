@@ -45,6 +45,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # Primero: alcanza también a redirecciones, estáticos y errores.
+    "config.middleware.permissions_policy",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.csp.ContentSecurityPolicyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -118,9 +120,7 @@ AUTH_PASSWORD_VALIDATORS = [
     )
 ]
 
-# Intentos de login por minuto, por superficie (clientes y admin por separado).
-# Ver config.security.login_rate_limit_for. Sin contador global por cuenta: con
-# él, cualquiera que supiera un email podía bloquear esa cuenta (FaradAI #11).
+# Intentos de login por minuto. Ver config.security.login_rate_limit.
 LOGIN_RATE_LIMIT_ACCOUNT = 5
 LOGIN_RATE_LIMIT_IP = 30
 # POST procesando contraseñas a la vez por proceso (PBKDF2, >1 s de CPU cada uno).
@@ -186,6 +186,9 @@ SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SAMESITE = "Lax"
 
+# Django 6.1 no trae este ajuste: lo aplica config.middleware.permissions_policy.
+PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+
 SECURE_CSP = {
     "default-src": [CSP.SELF],
     # data: hace falta para los íconos que Pico.css trae embebidos.
@@ -196,9 +199,7 @@ SECURE_CSP = {
     "form-action": [CSP.SELF],
 }
 
-# --- Versión y logs --------------------------------------------------------
-
-APP_VERSION = os.environ.get("RAILWAY_GIT_COMMIT_SHA", "local")[:12]
+# --- Logs ------------------------------------------------------------------
 
 LOGGING = {
     "version": 1,
