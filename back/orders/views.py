@@ -6,7 +6,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
-from config.security import rate_limit
+from config.security import client_ip, rate_limit
 from orders import cart as session_cart
 from orders.forms import CartItemForm, CartRemoveForm, CouponForm, PaymentForm
 from orders.models import Order
@@ -21,6 +21,9 @@ ERROR_MESSAGES = {
     "missing_shipping_address": "Cargá tu dirección de envío en el perfil antes de comprar.",
     "insufficient_stock": "No hay stock suficiente para algún producto.",
     "too_many_pending_orders": "Tenés demasiados pedidos sin pagar. Pagalos antes de crear otro.",
+    "too_many_pending_client_units": (
+        "Hay demasiadas reservas sin pagar desde tu conexión. Pagá o esperá a que venzan."
+    ),
     "payment_declined": "El pago fue rechazado. Usá la tarjeta de prueba.",
     "order_expired": "La reserva venció antes del pago y los productos volvieron al stock.",
 }
@@ -119,6 +122,7 @@ def checkout(request):
                 request.user,
                 session_cart.get_cart(request),
                 request.session.get(session_cart.COUPON_SESSION_KEY),
+                client_key=client_ip(request),
             )
         except ValidationError as error:
             messages.error(request, _message_for(error))

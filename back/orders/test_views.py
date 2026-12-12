@@ -2,11 +2,16 @@
 import re
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Barrier
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
-from django.test import Client, TestCase, override_settings
+from django.core.cache import cache
+from django.db import connections
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 
 from catalog.models import Product, Review
 from catalog.test_services import image_bytes
@@ -166,8 +171,6 @@ class AbuseLimitTests(TestCase):
     """Throttling of actions that cost nothing to an attacker (CWE-770/307)."""
 
     def setUp(self):
-        from django.core.cache import cache
-
         cache.clear()
         self.addCleanup(cache.clear)
         self.product = make_product("Mate", "100.00", stock=50)
@@ -196,8 +199,8 @@ class AbuseLimitTests(TestCase):
             self.client.post(f"/products/{self.product.pk}/review/", {"text": f"spam {i}"}).status_code
             for i in range(3)
         ]
-        self.assertEqual(codes[-1], 429)
-        self.assertEqual(Review.objects.count(), 2)
+        self.assertEqual(codes, [302, 302, 429])
+        self.assertEqual(Review.objects.get().text, "spam 0")
 
     def test_checkout_is_rate_limited(self):
         self.client.force_login(self.user)
@@ -216,8 +219,9 @@ class AbuseLimitTests(TestCase):
         self.assertNotIn("example.com", page)
 
     def test_product_page_caps_rendered_reviews(self):
+        authors = User.objects.bulk_create([User(email=f"review{i}@example.com") for i in range(60)])
         Review.objects.bulk_create(
-            [Review(product=self.product, user=self.user, text=f"review-{i:03d}") for i in range(60)]
+            [Review(product=self.product, user=author, text=f"review-{i:03d}") for i, author in enumerate(authors)]
         )
         page = self.client.get(f"/products/{self.product.pk}/").content.decode()
         self.assertEqual(page.count("review-0"), 50)
@@ -228,8 +232,6 @@ class JudgeReportRegressionTests(TestCase):
     """Regressions for the 500 errors seen in the judges' attack logs."""
 
     def setUp(self):
-        from django.core.cache import cache
-
         cache.clear()
         self.addCleanup(cache.clear)
         self.product = make_product("Mate", "100.00", stock=5)
@@ -243,8 +245,6 @@ class JudgeReportRegressionTests(TestCase):
 
     def test_concurrent_duplicate_registration_returns_form_error_not_500(self):
         """Two sign-ups with the same email pass form validation at once; the DB rejects one."""
-        from unittest import mock
-
         from accounts.forms import RegisterForm
 
         User.objects.create_user("race@example.com", "Sup3r-secret!")
@@ -263,3 +263,119 @@ class JudgeReportRegressionTests(TestCase):
         self.assertNotContains(response, "already exists")
         self.assertEqual(User.objects.filter(email="race@example.com").count(), 1)
         self.assertNotIn("_auth_user_id", self.client.session)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT, CACHES=LOCMEM, BEHIND_PROXY=False)
+class ReservationAndReviewTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.product = make_product(stock=50)
+        self.alice = User.objects.create_user("first@example.com", "Sup3r-secret!", shipping_address="Calle 1")
+        self.bob = User.objects.create_user("second@example.com", "Sup3r-secret!", shipping_address="Calle 2")
+        self.first = Client(REMOTE_ADDR="192.0.2.10")
+        self.second = Client(REMOTE_ADDR="192.0.2.10")
+        self.first.force_login(self.alice)
+        self.second.force_login(self.bob)
+
+    def add(self, client, quantity):
+        response = client.post("/cart/add/", {"product_id": self.product.pk, "quantity": quantity})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(client.session["cart"], {str(self.product.pk): quantity})
+
+    @mock.patch("orders.services.time")
+    def test_shared_limit_preserves_stock_cart_coupon_and_isolates_connections(self, clock):
+        # Keep all requests in one quota window even at the boundary.
+        clock.time.return_value = 1800000000
+        Coupon.objects.create(code="SAVE10", discount_percent=10)
+        for count, client in enumerate((self.first, self.first, self.second), start=1):
+            self.add(client, 10)
+            self.assertEqual(client.post("/checkout/").status_code, 302)
+            self.assertEqual(Order.objects.count(), count)
+            self.product.refresh_from_db()
+            self.assertEqual(self.product.stock, 50 - 10 * count)
+
+        self.add(self.second, 1)
+        self.second.post("/cart/coupon/", {"code": "SAVE10"})
+        response = self.second.post("/checkout/", follow=True)
+        self.assertContains(response, "Hay demasiadas reservas sin pagar desde tu conexión. Pagá o esperá a que venzan.")
+        self.assertEqual(self.second.session["cart"], {str(self.product.pk): 1})
+        self.assertEqual(self.second.session["coupon_code"], "SAVE10")
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 20)
+        self.assertEqual(Order.objects.count(), 3)
+
+        self.assertEqual(self.second.post("/checkout/", REMOTE_ADDR="192.0.2.11").status_code, 302)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 19)
+        self.assertEqual(Order.objects.filter(user=self.bob).count(), 2)
+        self.assertNotIn("coupon_code", self.second.session)
+
+    def test_duplicate_does_not_replace_original_or_block_other_pairs(self):
+        url = f"/products/{self.product.pk}/review/"
+        self.assertEqual(self.first.post(url, {"text": " Original "}).status_code, 302)
+        response = self.first.post(url, {"text": "Segundo intento"}, follow=True)
+        self.assertContains(response, "Ya publicaste una reseña de este producto.")
+        self.assertContains(response, "Original", count=1)
+        self.assertNotContains(response, "Segundo intento")
+        self.assertEqual(Review.objects.get().text, "Original")
+        other = make_product("Otro")
+        self.second.post(url, {"text": "Otro autor"})
+        self.first.post(f"/products/{other.pk}/review/", {"text": "Otro producto"})
+        self.assertEqual(Review.objects.filter(product=self.product).count(), 2)
+        self.assertEqual(Review.objects.get(product=other).user, self.alice)
+
+    def test_invalid_reviews_leave_no_rows(self):
+        for text in ("   ", "a" * 2001):
+            response = self.first.post(f"/products/{self.product.pk}/review/", {"text": text}, follow=True)
+            self.assertContains(response, "La reseña no puede estar vacía ni superar el máximo de caracteres.")
+        self.assertFalse(Review.objects.exists())
+
+
+@override_settings(CACHES=LOCMEM, MEDIA_ROOT=MEDIA_ROOT)
+class WebConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def test_two_sessions_of_one_reviewer_publish_only_once(self):
+        product = make_product()
+        author = User.objects.create_user("reviewer@example.com", "Sup3r-secret!")
+        clients = [Client(), Client()]
+        for client in clients:
+            client.force_login(author)
+        barrier = Barrier(2, timeout=30)
+
+        def publish(pair):
+            index, client = pair
+            try:
+                barrier.wait()
+                return client.post(f"/products/{product.pk}/review/", {"text": f"Opinion {index}"}).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(publish, enumerate(clients))), [302, 302])
+        review = Review.objects.get(product=product, user=author)
+        self.assertIn(review.text, ("Opinion 0", "Opinion 1"))
+
+    def test_one_registration_wins_and_only_that_session_is_authenticated(self):
+        barrier = Barrier(8, timeout=30)
+        email = "concurrent@example.com"
+
+        def register(_):
+            try:
+                client = Client()
+                barrier.wait()
+                response = client.post(
+                    "/accounts/register/",
+                    {"email": email, "password1": "Sup3r-secret!", "password2": "Sup3r-secret!"},
+                )
+                return response.status_code, client.session.get("_auth_user_id")
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(register, range(8)))
+        winner = User.objects.get(email=email)
+        self.assertCountEqual(results, [(302, str(winner.pk))] + [(200, None)] * 7)
