@@ -2,10 +2,11 @@ from django.contrib import admin
 from django.urls import include, path
 
 from config import views
-from config.security import login_rate_limit
+from config.security import login_rate_limit_for
 
-# El panel tiene su propio login: lleva el mismo límite que el de clientes.
-admin.site.login = login_rate_limit(admin.site.login)
+# Mismo límite que el login de clientes, con contadores propios: los intentos
+# contra la tienda no pueden dejar al personal fuera del panel.
+admin.site.login = login_rate_limit_for("admin")(admin.site.login)
 
 urlpatterns = [
     path("healthz", views.healthz, name="healthz"),

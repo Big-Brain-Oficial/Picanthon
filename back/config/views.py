@@ -8,7 +8,7 @@ from django.views.static import serve
 @never_cache
 @require_safe
 def healthz(request):
-    return JsonResponse({"status": "ok", "version": settings.APP_VERSION})
+    return JsonResponse({"status": "ok"})
 
 
 @require_safe
