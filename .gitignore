@@ -1,0 +1,13 @@
+.env*
+!.env.example
+*.key
+*.pem
+*.log
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+.venv/
+__pycache__/
+private/
