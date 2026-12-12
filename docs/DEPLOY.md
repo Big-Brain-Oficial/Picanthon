@@ -46,7 +46,7 @@ Propuesta: Stripe Checkout en modo test, sin SDK ni webhook. **Pendiente de que 
 ## Desarrollo local
 
 ```
-docker run -d --name picanthon-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=picanthon postgres:17
+docker run -d --name picanthon-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=picanthon postgres:18
 python -m venv .venv
 pip install -r requirements.txt
 ```
