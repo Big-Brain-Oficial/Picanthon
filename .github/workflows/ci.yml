@@ -12,7 +12,47 @@ jobs:
       - name: Verificar documentos y skills
         run: |
           set -eu
-          for file in README.md AGENTS.md docs/SPEC.md; do test -s "$file"; done
+          for file in README.md AGENTS.md docs/SPEC.md docs/DEPLOY.md; do test -s "$file"; done
           for skill in build debug verify; do
             grep -Eq "^name: $skill[[:space:]]*$" ".agents/skills/$skill/SKILL.md"
           done
+
+  django:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: picanthon
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DEBUG: "True"
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/picanthon
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: back/requirements.txt
+      - run: pip install -r back/requirements.txt
+      - run: python back/manage.py check
+      - run: python back/manage.py makemigrations --check --dry-run
+      - run: python back/manage.py migrate --noinput
+      - run: python manage.py test
+        working-directory: back
+      - name: Construir la imagen de despliegue
+        run: docker build -t picanthon .

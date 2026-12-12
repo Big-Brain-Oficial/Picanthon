@@ -2,13 +2,15 @@
 
 Solo web, Django y PostgreSQL. docs/SPEC.md define los diez recorridos F01–F10. Sin extras. Horas de Buenos Aires. Los límites de edición son obligatorios para el equipo. Cada agente indica rol, ID, rama y archivos antes de escribir. Si falta una ruta, acordarla con el dueño. No sobrescribir cambios ajenos.
 
+El proyecto Django vive en back/ y la interfaz en front/ (front/templates/ y front/static/, que Django lee desde ahí). Las rutas de apps, config/, manage.py, requirements.txt y gunicorn.conf.py citadas en este documento son relativas a back/. Dockerfile, scripts/, docs/ y .github/ están en la raíz. Los comandos de manage.py se ejecutan dentro de back/.
+
 ## Dueños y entregas
 
 | Rol y rama sugerida | Escritura exclusiva | Entrega |
 |---|---|---|
 | R1 datos y negocio · feat/data | accounts, catalog y orders: models.py, migrations/, admin.py, services.py y management/commands/ | Identidad, dirección, productos, reseñas, cupón, pedidos, inventario, pagos y Django Admin |
-| R2 web · feat/web | En las tres apps: views.py, forms.py y urls.py. También orders/cart.py, templates/ y static/ | Todos los recorridos de cliente, integración del admin y errores 404/429/500 |
-| R3 integración · chore/platform | config/, manage.py, esqueleto inicial, dependencias, Dockerfile, railway.toml, gunicorn.conf.py, scripts/, CI, documentación y tests.py de cada app | Entorno, seguridad común, pruebas, merges, Railway y demo |
+| R2 web · feat/web | En las tres apps: views.py, forms.py y urls.py. También orders/cart.py, front/templates/ y front/static/ | Todos los recorridos de cliente, integración del admin y errores 404/429/500 |
+| R3 integración · chore/platform | config/, manage.py, esqueleto inicial, dependencias, Dockerfile, gunicorn.conf.py, scripts/, CI, documentación y tests.py de cada app | Entorno, seguridad común, pruebas, merges, Railway y demo |
 
 R3 crea los archivos vacíos una vez y cede la edición a sus dueños. R1 es el único que genera migraciones. R1 y R2 pueden agregar pruebas propias en test_services.py y test_views.py respectivamente. No crear otro repo.
 
@@ -16,7 +18,7 @@ R3 crea los archivos vacíos una vez y cede la edición a sus dueños. R1 es el 
 
 - 11:00–11:20. R3 publica startproject, tres apps, includes, settings, versiones fijas, configuración de despliegue y primer CI. R1 y R2 acuerdan interfaces desde el minuto cero. R2 arranca base.html, Pico.css local, navegación, mensajes, registro y login. Sin reset ni paginación extra. R1 prepara modelos en paralelo. Definir AUTH_USER_MODEL antes de migrar.
 - Antes de 11:40. R1 publica primero modelos y migraciones en PR separado. R3 prueba migración desde cero y mergea en verde. R2 y R3 actualizan sus ramas desde main. No esperar a que estén listos los servicios.
-- 11:30–12:30. R3 prepara Railway, PostgreSQL, Redis para límites compartidos, variables privadas, dominio, Gunicorn y cabeceras. Primer deploy objetivo 12:30. Verificar requisitos y proveedor sandbox cuanto antes.
+- 11:30–12:30. R3 prepara Railway, PostgreSQL, Redis para límites compartidos, variables privadas, dominio, Gunicorn y cabeceras. Primer deploy objetivo 12:30. Verificar requisitos cuanto antes.
 - Desde 12:30. Revisión cruzada defensiva sobre datos sintéticos aislados. R1 revisa permisos, CSRF y cantidades de R2. R2 revisa precios, concurrencia, pagos repetidos y stock de R1. R3 integra regresiones y verifica despliegue.
 - Antes de 14:00. Ejecutar la planilla completa de SPEC en navegador y registrar SHA estable. 14:00–17:00 observar logs sin datos sensibles, respetar reglas de fase. Desde 17:00 R3 clasifica incidencias, asigna por archivo y prepara demo. Durante Fix aplicar el mismo ciclo por incidencia.
 
@@ -30,7 +32,7 @@ R3 crea los archivos vacíos una vez y cede la edición a sus dueños. R1 es el 
 
 - F06/F07/F08. R2 llama a orders.services.create_order_from_cart(user, cart, coupon_code=None) con usuario de sesión. R1 devuelve Order con id UUID, user, shipping_address copiada del perfil, total y status pending. Ante rechazo de negocio lanza ValidationError sin cambios parciales. R2 conserva carrito ante error y lo vacía después de crear la orden.
 - R1 usa transaction.atomic, select_for_update en orden estable, relee precios, valida cantidades, existencias y cupón, descuenta stock con F() y guarda OrderItem con precio histórico y restricción cantidad >= 1. Revalidar bajo lock cualquier cupón de uso limitado. No mantener locks durante llamadas externas.
-- R2 inicia checkout con start_payment(order) de orders.services y usa la URL sandbox devuelta. R1 implementa la integración y confirm_payment(order_id, payment_ref). Verifica con el proveedor desde servidor la referencia, orden, estado, importe y moneda. Bloquea la orden antes de pasar de pending a paid una sola vez. Repetir confirmación no vuelve a descontar stock. Una simulación solo sirve en tests. El retorno del navegador nunca acredita el pago.
+- El pago es una pasarela simulada propia, sin integración externa. R2 muestra en el detalle de la orden pendiente un formulario con card_number y lo envía por POST a /orders/<uuid:pk>/pay/. La vista comprueba que la orden sea del usuario y llama a orders.services.confirm_payment(order_id, card_number). R1 verifica la tarjeta de prueba en el servidor, devuelve la Order pagada y lanza ValidationError si se rechaza, sin cambiar la orden. Bloquea la orden antes de pasar de pending a paid una sola vez. Repetir confirmación no vuelve a descontar stock. El importe sale siempre de la orden guardada. El navegador nunca envía importe ni estado, y abrir una página por GET nunca acredita el pago.
 - R2 restringe listas y detalle al dueño en servidor. Usar login_required y get_object_or_404 con user=request.user para pedidos del cliente. Cambios de usuario por POST con CSRF. Autoescape activo, sin |safe, onclick ni scripts inline. R3 mantiene secretos fuera de Git y errores sin trazas públicas.
 
 ## Límites y aceptación por rol
@@ -58,14 +60,18 @@ Solo se puede editar lo expresamente asignado. Leer únicamente la tarea, los re
 
 ### R3 · Integración y seguridad
 
-- R3 registra /admin/, accounts.urls bajo /accounts/ y las otras dos apps desde la raíz sin rutas solapadas. Admin de Django con permisos explícitos. R3 mantiene .gitignore, .gitattributes, .env.example, Dockerfile, railway.toml, gunicorn.conf.py, requirements.txt y .github/workflows/. Solo R3 cambia dependencias.
-- Variables de entorno: SECRET_KEY, DEBUG, DATABASE_URL, REDIS_URL, ALLOWED_HOSTS, CSRF_TRUSTED_ORIGINS, PAYMENT_API_KEY, PAYMENT_SANDBOX_URL y PAYMENT_WEBHOOK_SECRET si aplica. R3 configura y R1 consume la configuración de pagos vía settings. Nunca compartir valores en Git. R3 asegura persistencia de imágenes entre despliegues.
-- Despliegue con DEBUG desactivado, HTTPS, hosts y orígenes explícitos, cookies Secure y sesión HttpOnly, SameSite compatible con el checkout, protección de frames, CSP para recursos locales, validadores de contraseñas y proxy confiable. R3 expone config.security.login_rate_limit como decorador de la vista de login de R2 para los POST por IP y cuenta. Respuesta 429 al superar el límite.
+- R3 registra /admin/, accounts.urls bajo /accounts/ y las otras dos apps desde la raíz sin rutas solapadas. Admin de Django con permisos explícitos. R3 mantiene .gitignore, .gitattributes, .env.example, Dockerfile, gunicorn.conf.py, requirements.txt y .github/workflows/. Solo R3 cambia dependencias. Railway no admite railway.toml en servicios nuevos: R3 configura el servicio en la plataforma y lo registra en docs/DEPLOY.md.
+- Variables de entorno: SECRET_KEY, DEBUG, DATABASE_URL, REDIS_URL, ALLOWED_HOSTS, CSRF_TRUSTED_ORIGINS y MEDIA_ROOT. Lista completa en .env.example. Nunca compartir valores en Git. R3 asegura persistencia de imágenes entre despliegues.
+- Despliegue con DEBUG desactivado, HTTPS, hosts y orígenes explícitos, cookies Secure y sesión HttpOnly, SameSite, protección de frames, CSP para recursos locales, validadores de contraseñas y proxy confiable. R3 expone config.security.login_rate_limit como decorador de la vista de login de R2 para los POST por IP y cuenta. Respuesta 429 al superar el límite.
 - Aceptación: instalación reproducible, CI verde, versión desplegada identificable, errores sin trazas y planilla F01–F10 completa. OWASP ASVS, CWE-209, CWE-307, CWE-614, CWE-798 y CWE-1004.
 
-### F06 · Dependencia externa pendiente
+### F06 · Pasarela simulada
 
-R3 confirma con la organización el proveedor, moneda, credenciales privadas y mecanismo de notificación. R1 valida el pago y R2 conecta el retorno conforme al protocolo oficial. No inventar una ruta pública ni aceptar una confirmación simulada. Si el proveedor no admite total cero, acordar un cupón de prueba menor al 100 %. F06 queda pendiente hasta probar el sandbox real.
+La organización indicó que la pasarela puede ser lo más simple posible y sin integrarse con nada. Alcanza con un endpoint propio que verifique y devuelva que se pagó.
+
+- Tarjeta aprobada: 4242 4242 4242 4242. Cualquier otro número se rechaza. Ignorar espacios. Mostrar en el formulario que es una simulación y cuál es la tarjeta de prueba.
+- No guardar ni registrar en logs el número ingresado. payment_reference es un valor generado por el servidor con prefijo SIM-.
+- Solo el dueño paga su orden, por POST con CSRF. Orden ajena devuelve 404. Orden ya pagada responde igual sin cambiar la referencia ni el stock.
 
 ## Obligatorio en cada cambio
 

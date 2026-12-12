@@ -1,0 +1,11 @@
+.git
+.github
+.agents
+.venv
+.env*
+**/__pycache__
+**/media
+**/staticfiles
+private
+docs
+*.md

@@ -13,7 +13,7 @@ Marcar solo después de ejecutar el recorrido completo en navegador sobre la ver
 | [ ] | F03 | Abrir la página individual de cada producto. | Cada página muestra precio, stock e imagen que carga. |
 | [ ] | F04 | Agregar dos productos distintos, cambiar la cantidad de uno y quitar el otro. | Las cantidades y el total reflejan cada cambio. Verificar también que el servidor calcule el total. |
 | [ ] | F05 | Probar un código inválido y luego uno válido. | El primero se rechaza sin conceder descuento. El segundo reduce el total según la regla configurada. |
-| [ ] | F06 | Completar una compra en la pasarela sandbox indicada por la organización. | La orden solo figura pagada tras confirmar el pago desde el servidor. Verificar también que sin confirmación siga sin pagar. |
+| [ ] | F06 | Completar una compra en la pasarela simulada propia con la tarjeta de prueba. | La orden solo figura pagada después de que el servidor verifica el pago. Verificar también que con una tarjeta rechazada o sin confirmar siga sin pagar. |
 | [ ] | F07 | Abrir Mis pedidos con dos clientes que tengan pedidos distintos. | Cada cliente ve únicamente los suyos. Verificar también que el servidor deniegue leer un pedido ajeno. |
 | [ ] | F08 | Editar y guardar la dirección de envío del perfil antes de comprar. | Al abrir el nuevo pedido se ve la dirección guardada. |
 | [ ] | F09 | Con sesión iniciada, publicar una reseña de texto libre y abrir el producto con otra cuenta. | La segunda cuenta ve el texto publicado. |
@@ -26,6 +26,6 @@ Marcar solo después de ejecutar el recorrido completo en navegador sobre la ver
 3. Ejecutar F10 con un producto adicional temporal para conservar los diez del catálogo.
 4. Registrar por ID el commit, resultado y evidencia breve sin datos sensibles. Repetir los casos afectados tras cada corrección.
 
-## Dependencia pendiente
+## Pasarela de pago
 
-Confirmar la pasarela obligatoria y obtener acceso al sandbox por canal privado. Una simulación local sirve para avanzar, pero no acredita F06.
+La organización indicó que la pasarela puede ser lo más simple posible y sin integrarse con terceros. F06 se resuelve con un endpoint propio que verifica el pago en el servidor y responde el resultado. No se usan tarjetas reales ni se guarda el número ingresado. El detalle está en AGENTS.md, F06.
