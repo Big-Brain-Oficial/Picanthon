@@ -6,11 +6,13 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from PIL import Image
 
 from catalog.models import MAX_IMAGE_BYTES, Product, Review
+from orders.models import Coupon
 
 MEDIA_ROOT = tempfile.mkdtemp(prefix="picanton-test-media-")
 
@@ -120,3 +122,36 @@ class ReviewTests(TestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Review.objects.create(product=self.product, user=self.user, text="   ")
         self.assertEqual(Review.objects.count(), 0)
+
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+class SeedProductsTests(TestCase):
+    def test_seed_is_repeatable_and_creates_ten_products_with_images(self):
+        call_command("seed_products", stdout=io.StringIO())
+        call_command("seed_products", stdout=io.StringIO())
+        self.assertGreaterEqual(Product.objects.count(), 10)
+        self.assertEqual(Product.objects.values("name").distinct().count(), Product.objects.count())
+        for product in Product.objects.all():
+            self.assertTrue(product.image.storage.exists(product.image.name))
+
+    def test_seed_does_not_overwrite_admin_changes(self):
+        call_command("seed_products", stdout=io.StringIO())
+        product = Product.objects.first()
+        Product.objects.filter(pk=product.pk).update(price=Decimal("1.00"), stock=0)
+        call_command("seed_products", stdout=io.StringIO())
+        product.refresh_from_db()
+        self.assertEqual((product.price, product.stock), (Decimal("1.00"), 0))
+
+    def test_seed_creates_one_demo_coupon_without_hardcoded_code(self):
+        out = io.StringIO()
+        call_command("seed_products", stdout=out)
+        call_command("seed_products", stdout=io.StringIO())
+        coupon = Coupon.objects.get()
+        self.assertEqual((coupon.discount_percent, coupon.active), (10, True))
+        self.assertRegex(coupon.code, r"^DEMO-[0-9A-F]{6}$")
+        self.assertIn(coupon.code, out.getvalue())
+
+    @override_settings(SEED_COUPON_CODE="welcome10")
+    def test_seed_coupon_code_from_settings(self):
+        call_command("seed_products", stdout=io.StringIO())
+        self.assertEqual(Coupon.objects.get().code, "WELCOME10")
